@@ -1,0 +1,12 @@
+{
+  "servers": {
+    "agent-board": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${workspaceFolder}/build/index.js"],
+      "env": {
+        "AGENT_BOARD_ROLE": "developer"
+      }
+    }
+  }
+}
