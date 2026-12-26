@@ -18,7 +18,8 @@
     "build": "tsc -p tsconfig.json && node -e \"require('node:fs').chmodSync('build/index.js', 0o755)\"",
     "test": "vitest run",
     "check": "tsc -p tsconfig.json --noEmit && vitest run",
-    "start": "node build/index.js"
+    "start": "node build/index.js",
+    "install:mcp": "node scripts/install.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.6.0",

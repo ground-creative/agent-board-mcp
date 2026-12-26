@@ -4,6 +4,48 @@ Role-scoped Model Context Protocol server for GitHub Projects boards. It gives
 Developer and DevOps agents named board operations instead of raw status
 mutations.
 
+## Install
+
+Run once from this repository for each role. The installer builds the server if
+needed and adds a role-specific entry to the VS Code user MCP configuration.
+
+```bash
+cd /home/irony/agents/mcp-servers/agent-board
+
+npm run install:mcp -- --role developer \
+  --org Jinda-Outsourcing-Co-Ltd \
+  --project-number 1 \
+  --project "Jinda Website"
+
+npm run install:mcp -- --role devops \
+  --org Jinda-Outsourcing-Co-Ltd \
+  --project-number 1 \
+  --project "Jinda Website"
+```
+
+This writes two entries, `agent-board-developer` and `agent-board-devops`, to
+`~/.config/Code/User/mcp.json` by default. Use `--mcp-file <path>` to target a
+workspace-specific `.vscode/mcp.json` instead. Re-running the command for a role
+replaces that role's entry and leaves the other role and other MCP servers
+alone.
+
+Requirements: Node 22.12+, the `gh` CLI logged in with board access, and this
+repository checked out locally. No GitHub token is stored in the MCP config; the
+server invokes the existing `gh` login.
+
+Verify installation with:
+
+```bash
+node -e 'const c=require(process.env.HOME+"/.config/Code/User/mcp.json"); console.log(Object.keys(c.servers).filter(k=>k.startsWith("agent-board-")))'
+```
+
+Expected: `[ 'agent-board-developer', 'agent-board-devops' ]`.
+
+Then start a new VS Code chat, open **Customizations → MCP Servers**, and confirm
+both `agent-board-developer` and `agent-board-devops` are listed. Start the
+Developer role in one chat and the Devops role in another; each only sees its own
+role's tools.
+
 > The MCP server is an interface boundary, not a credential boundary. It uses
 > the authenticated `gh` CLI. Direct `gh` access must be blocked by a
 > `preToolUse` hook or separated by credentials if hard prevention is needed.
@@ -53,24 +95,25 @@ The following DevOps transition refuses any card other than that focused card.
 
 ## Configuration
 
-Run one server process per role. Environment variables:
+Run one server process per role. The installer writes these environment
+variables for each role; they are required when starting the server manually.
 
-| Variable | Required | Meaning |
-| --- | --- | --- |
-| `AGENT_BOARD_ROLE` | yes | `developer` or `devops` |
-| `AGENT_BOARD_ORG` | yes | GitHub organisation login |
-| `AGENT_BOARD_PROJECT_NUMBER` | yes | Project number from the board URL |
-| `AGENT_BOARD_PROJECT` | yes | The project item's `Project` value |
+| Variable                     | Required | Meaning                            |
+| ---------------------------- | -------- | ---------------------------------- |
+| `AGENT_BOARD_ROLE`           | yes      | `developer` or `devops`            |
+| `AGENT_BOARD_ORG`            | yes      | GitHub organisation login          |
+| `AGENT_BOARD_PROJECT_NUMBER` | yes      | Project number from the board URL  |
+| `AGENT_BOARD_PROJECT`        | yes      | The project item's `Project` value |
 
 Authentication comes from the existing `gh` login (`gh auth status`); the server
 does not read or store a separate token.
 
-Example VS Code MCP entry:
+The installed VS Code user configuration has this shape:
 
 ```json
 {
   "servers": {
-    "agent-board": {
+    "agent-board-developer": {
       "type": "stdio",
       "command": "node",
       "args": ["/home/irony/agents/mcp-servers/agent-board/build/index.js"],
@@ -99,11 +142,7 @@ committed; the tests use in-memory gateways and never modify a live board.
 
 ## Role packaging
 
-This repository is standalone and has no board of its own. `agent-roles` can
-declare the same MCP server for both role packages later, with:
-
-- Developer role: `AGENT_BOARD_ROLE=developer`, exposing Developer tools only.
-- DevOps role: `AGENT_BOARD_ROLE=devops`, exposing DevOps tools only.
-
-Do not put credentials in the package. The server relies on the host's `gh`
-authentication.
+This repository is standalone and has no board of its own. The same server now
+supports both roles through the two installer entries above: Developer gets only
+Developer tools and DevOps gets only DevOps tools. Do not put credentials in the
+package; the server relies on the host's `gh` authentication.
