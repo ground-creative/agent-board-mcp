@@ -4,48 +4,6 @@ Role-scoped Model Context Protocol server for GitHub Projects boards. It gives
 Developer and DevOps agents named board operations instead of raw status
 mutations.
 
-## Install
-
-Run once from this repository for each role. The installer builds the server if
-needed and adds a role-specific entry to the VS Code user MCP configuration.
-
-```bash
-cd /home/irony/agents/mcp-servers/agent-board
-
-npm run install:mcp -- --role developer \
-  --org Jinda-Outsourcing-Co-Ltd \
-  --project-number 1 \
-  --project "Jinda Website"
-
-npm run install:mcp -- --role devops \
-  --org Jinda-Outsourcing-Co-Ltd \
-  --project-number 1 \
-  --project "Jinda Website"
-```
-
-This writes two entries, `agent-board-developer` and `agent-board-devops`, to
-`~/.config/Code/User/mcp.json` by default. Use `--mcp-file <path>` to target a
-workspace-specific `.vscode/mcp.json` instead. Re-running the command for a role
-replaces that role's entry and leaves the other role and other MCP servers
-alone.
-
-Requirements: Node 22.12+, the `gh` CLI logged in with board access, and this
-repository checked out locally. No GitHub token is stored in the MCP config; the
-server invokes the existing `gh` login.
-
-Verify installation with:
-
-```bash
-node -e 'const c=require(process.env.HOME+"/.config/Code/User/mcp.json"); console.log(Object.keys(c.servers).filter(k=>k.startsWith("agent-board-")))'
-```
-
-Expected: `[ 'agent-board-developer', 'agent-board-devops' ]`.
-
-Then start a new VS Code chat, open **Customizations → MCP Servers**, and confirm
-both `agent-board-developer` and `agent-board-devops` are listed. Start the
-Developer role in one chat and the Devops role in another; each only sees its own
-role's tools.
-
 > The MCP server is an interface boundary, not a credential boundary. It uses
 > the authenticated `gh` CLI. Direct `gh` access must be blocked by a
 > `preToolUse` hook or separated by credentials if hard prevention is needed.
@@ -92,6 +50,48 @@ DevOps only:
 The `devops_write_scratchpad` tool writes a dated entry and, when given
 `focus_repository` and `focus_number`, stores a marker in the scratchpad body.
 The following DevOps transition refuses any card other than that focused card.
+
+## Install
+
+Run once from this repository for each role. The installer builds the server if
+needed and adds a role-specific entry to the VS Code user MCP configuration.
+
+```bash
+cd /home/irony/agents/mcp-servers/agent-board
+
+npm run install:mcp -- --role developer \
+  --org Jinda-Outsourcing-Co-Ltd \
+  --project-number 1 \
+  --project "Jinda Website"
+
+npm run install:mcp -- --role devops \
+  --org Jinda-Outsourcing-Co-Ltd \
+  --project-number 1 \
+  --project "Jinda Website"
+```
+
+This writes two entries, `agent-board-developer` and `agent-board-devops`, to
+`~/.config/Code/User/mcp.json` by default. Use `--mcp-file <path>` to target a
+workspace-specific `.vscode/mcp.json` instead. Re-running the command for a role
+replaces that role's entry and leaves the other role and other MCP servers
+alone.
+
+Requirements: Node 22.12+, the `gh` CLI logged in with board access, and this
+repository checked out locally. No GitHub token is stored in the MCP config; the
+server invokes the existing `gh` login.
+
+Verify installation with:
+
+```bash
+node -e 'const c=require(process.env.HOME+"/.config/Code/User/mcp.json"); console.log(Object.keys(c.servers).filter(k=>k.startsWith("agent-board-")))'
+```
+
+Expected: `[ 'agent-board-developer', 'agent-board-devops' ]`.
+
+Then start a new VS Code chat, open **Customizations → MCP Servers**, and confirm
+both `agent-board-developer` and `agent-board-devops` are listed. Start the
+Developer role in one chat and the Devops role in another; each only sees its own
+role's tools.
 
 ## Configuration
 
