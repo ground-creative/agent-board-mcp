@@ -83,7 +83,10 @@ Other checks, applied before every write:
 - Developer operations require an open issue assigned to the authenticated
   account, and only one Developer card may be `In progress` at a time.
 - A handover requires a non-empty report and an open, unmerged pull request in
-  the card's repository whose base branch is `dev`.
+  the card's repository whose base branch is `dev` — a PR targeting `main` is
+  rejected here. Keeping `main` protected from direct pushes is a repository
+  branch rule (and the skills' rule "never work on `main`"), not something a
+  board server can see.
 - DevOps transitions require the project scratchpad, assigned to the DevOps
   account, whose focus marker names the card being acted on.
 - Assignees and issue state are left unchanged; every write is read back and
