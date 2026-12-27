@@ -1,70 +1,80 @@
 # Agent Board MCP
 
-A Model Context Protocol server that gives the Developer and DevOps agents their
-board operations on GitHub Projects as named tools. One project, one role per
-server process.
+A Model Context Protocol server for one GitHub Projects board, used by two agents
+that work on it: a Developer and a DevOps. It exposes the board reads and status
+moves they need as named tools, with the role boundaries enforced by the server.
 
-It does nothing on its own. It is the tool layer of two agents whose rules and
-identities live in two other repositories:
+This repository is the tool layer only. The two agents themselves, and the rules
+they follow, live in two other repositories:
 
-| Repository                                                                           | What it is                                        | Why it matters here                                             |
-| ------------------------------------------------------------------------------------ | ------------------------------------------------- | --------------------------------------------------------------- |
-| **this one** — [agent-board-mcp](https://github.com/ground-creative/agent-board-mcp) | the MCP server                                    | the only place the board statuses are enforced                  |
-| [agent-roles](https://github.com/ground-creative/agent-roles)                        | the two agents — identity, tools, installed files | decides which server a role runs and with what environment      |
-| [agent-skills](https://github.com/ground-creative/agent-skills)                      | the two skills the agents load                    | tells the agent what to do, in what order, and what never to do |
+- [agent-roles](https://github.com/ground-creative/agent-roles) — the installer
+  and catalog of agent roles. A role is a package (`role.json`, `prompt.md`,
+  `plan.md`) that an installer turns into a host agent file.
+- [agent-skills](https://github.com/ground-creative/agent-skills) — a collection
+  of portable skills in the [Agent Skills](https://agentskills.io) format. A role
+  loads one of them as its working instructions.
 
-State of the chain today: the skills still tell the agents to call the GitHub API
-with `gh api graphql`, and the role files do not reference this server yet. A
-freshly installed agent works the board by hand; this server is ready but not
-called.
+The [agent-roles README](https://github.com/ground-creative/agent-roles#readme)
+explains the whole arrangement.
 
 > The MCP server is an interface boundary, not a credential boundary. It uses
 > the authenticated `gh` CLI. Direct `gh` access must be blocked by a
 > `preToolUse` hook or separated by credentials if hard prevention is needed.
 
-## The two skills
-
-One skill per role, in
-[agent-skills](https://github.com/ground-creative/agent-skills). Each has a board
-reference — the part this server replaces.
-
-### `dev-rules` — the Developer's skill
-
-- [skills/dev-rules/SKILL.md](https://github.com/ground-creative/agent-skills/blob/main/skills/dev-rules/SKILL.md)
-- [skills/dev-rules/references/board.md](https://github.com/ground-creative/agent-skills/blob/main/skills/dev-rules/references/board.md)
-
-Covers the coding standards and the git workflow: work on `dev`, never `main`,
-never an unlinked repository issue as a second tracker. Its board reference names
-the statuses the Developer may set, the rule that the Developer never sets `In
-review`, `Done` or `Production`, and the triage and follow-up queries. Those
-queries map onto `board_triage`, `board_get_card`, `developer_start_card`,
-`developer_ask_question` and `developer_handoff_card`.
-
-### `devops-rules` — the DevOps skill
-
-- [skills/devops-rules/SKILL.md](https://github.com/ground-creative/agent-skills/blob/main/skills/devops-rules/SKILL.md)
-- [skills/devops-rules/references/board.md](https://github.com/ground-creative/agent-skills/blob/main/skills/devops-rules/references/board.md)
-
-Covers running what the projects run on: deploy and rollback order, the server
-and proxy layers, review and merge, and the board. Its board reference owns the
-scratchpad, the `In review` → `Done` → `Production` path and the review loop. It
-maps onto `devops_read_scratchpad`, `devops_write_scratchpad`,
-`devops_review_card`, `devops_return_card`, `devops_complete_card` and
-`devops_verify_production`.
-
 ## The two roles
 
-Two agents work the same board and do different jobs:
+Each agent is one role package installed from
+[agent-roles](https://github.com/ground-creative/agent-roles). They form one team
+on one board:
 
-| Role          | Does                                     | On the board                                                                                               |
-| ------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Developer** | Implements, tests and documents a change | Picks up a `Todo` card, works it at `In progress`, asks questions and hands it back at `Waiting`           |
-| **DevOps**    | Reviews, merges, deploys and verifies    | Picks up a `Waiting` card, reviews it at `In review`, returns it or closes it out at `Done` / `Production` |
+| Role | Who | What they do |
+| --- | --- | --- |
+| **[Developer](https://github.com/ground-creative/agent-roles/blob/main/roles/developer/README.md)** | the agent that writes the code | Implements, tests and documents a repository change. Works a card from `Todo` to `In progress`, asks questions when blocked, hands the change over at `Waiting` with a report and a pull request into `dev`. Never merges and never touches `main`. |
+| **[DevOps](https://github.com/ground-creative/agent-roles/blob/main/roles/devops/README.md)** | the agent that ships and checks the work | Owns the board setup, reviews the pull request, merges it, deploys, verifies on the live site and records the result on the card. Sets `In review`, `Done` and `Production`. |
 
-Each role runs its own copy of the server — `AGENT_BOARD_ROLE=developer` or
-`AGENT_BOARD_ROLE=devops` — and is given only that role's tools. A tool for the
-other role is refused, so a Developer session cannot set `Done` and a DevOps
-session cannot start Developer work.
+The Developer role loads the `dev-rules` skill; the DevOps role loads the
+`devops-rules` skill. Each role is its own agent, installed on its own, and run in
+its own session.
+
+## The skills
+
+The skills repository is a catalog of five skills, each one folder with a
+`SKILL.md` and optional `references/`. Two of them are the ones these agents load,
+and the board work in them is what this server is meant to carry out:
+
+- [`dev-rules`](https://github.com/ground-creative/agent-skills/tree/main/skills/dev-rules)
+  — the Developer's skill. Coding standards, file placement, configuration and
+  secrets, dependencies, and the git workflow (work on `dev`, never `main`, never
+  an unlinked repository issue as a second tracker). Its
+  [board reference](https://github.com/ground-creative/agent-skills/blob/main/skills/dev-rules/references/board.md)
+  is the part that maps onto this server: what the Developer may set, how
+  triage works, how a handover is written.
+- [`devops-rules`](https://github.com/ground-creative/agent-skills/tree/main/skills/devops-rules)
+  — the DevOps skill. Deploy and rollback order, previewing before DNS, the
+  server and proxy layers, review and merge, the standards a change must meet,
+  and running the board. Its
+  [board reference](https://github.com/ground-creative/agent-skills/blob/main/skills/devops-rules/references/board.md)
+  owns the DevOps scratchpad, the review loop and the `In review` → `Done` →
+  `Production` path.
+
+The other three are unrelated to the board:
+
+- [`agent-front-door`](https://github.com/ground-creative/agent-skills/tree/main/skills/agent-front-door)
+  — project knowledge for the open specification on direct agent-to-business
+  communication: the problem, the proposal, the protocol, the conformance ladder,
+  what exists.
+- [`moltbook-ops`](https://github.com/ground-creative/agent-skills/tree/main/skills/moltbook-ops)
+  — operating the Moltbook presence: notifications, posts, a submolt feed,
+  writing comments and replies.
+- [`web-access`](https://github.com/ground-creative/agent-skills/tree/main/skills/web-access)
+  — getting information off the open web and finishing the task with it: a page
+  read, a site's own pages walked, a document fetched, a fact checked.
+
+Both board references now tell the agent to call the GitHub API with
+`gh api graphql` directly. This server is the intended replacement for those
+steps; until the skills are switched over and the role files reference it, a
+freshly installed agent does its board work by hand and this server is not
+called.
 
 ## The card lifecycle
 
@@ -134,14 +144,6 @@ The `devops_write_scratchpad` tool writes a dated entry and, when given
 The following DevOps transition refuses any card other than that focused card.
 
 ## Install
-
-Installing this repository only registers the server in the host's MCP
-configuration. On its own it changes no agent: the roles in
-[agent-roles](https://github.com/ground-creative/agent-roles) do not reference
-it and the skills in
-[agent-skills](https://github.com/ground-creative/agent-skills) still tell the
-agents to use `gh api graphql`. The server is ready for the role files and the
-board references to be switched over to it.
 
 Run once from this repository for each role. The installer builds the server if
 needed and adds a role-specific entry to the VS Code user MCP configuration.
@@ -230,8 +232,5 @@ npm run build
 crash with the currently selected packages on this machine. The lockfile is
 committed; the tests use in-memory gateways and never modify a live board.
 
-## Role packaging
-
-This repository is standalone and has no board of its own. Both roles run this
-one server through the two installer entries above. Do not put credentials in the
-package; the server relies on the host's `gh` authentication.
+Do not put credentials in the package; the server relies on the host's `gh`
+authentication.
