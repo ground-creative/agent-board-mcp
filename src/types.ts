@@ -30,6 +30,11 @@ export interface BoardSelector {
   project: string;
 }
 
+/** A board selector plus the role making the call. */
+export interface CallContext extends BoardSelector {
+  role: Role;
+}
+
 export interface CardRef {
   repository: string;
   number: number;

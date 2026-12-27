@@ -127,24 +127,33 @@ that role's tools plus the shared ones.
 Requires Node 22.12+ and the `gh` CLI already logged in with board access. No
 token is stored in the MCP configuration.
 
-From a checkout of this repository, run once per role:
+From a checkout of this repository:
 
 ```bash
-npm run install:mcp -- --role developer
-npm run install:mcp -- --role devops
+npm run install:mcp
 ```
 
-The installer builds the server if needed and writes `agent-board-developer` and
-`agent-board-devops` entries into `~/.config/Code/User/mcp.json`. Use
-`--mcp-file <path>` to write a workspace `.vscode/mcp.json` instead. Re-running
-for one role replaces only that role's entry.
+The installer builds the server if needed and writes two role-bound entries into
+`~/.config/Code/User/mcp.json`:
+
+- `agent-board-developer` — `AGENT_BOARD_ROLE=developer`, lists only the shared
+  and Developer tools
+- `agent-board-devops` — `AGENT_BOARD_ROLE=devops`, lists only the shared and
+  DevOps tools
+
+The two names are distinct on purpose: the agent's `tools` list can then say
+`agent-board-developer/*` or `agent-board-devops/*`, so a Developer chat sees
+only its six tools and a DevOps chat only its nine. Use `--mcp-file <path>` to
+write a workspace `.vscode/mcp.json` instead.
 
 Optionally pass `--org <org>` and `--project-number <number>` to store default
 board values in the entry; without them each call must supply its own board
 (which is what the tools are designed for, since the board changes per
 repository).
 
-Reload the host and start a new session; each role then sees only its own tools.
+Each server is scoped by the agent's `tools` list in its agent file, which the
+`agent-roles` packages set (`agent-board-developer/<tool>` for Developer,
+`agent-board-devops/<tool>` for DevOps). Reload the host and start a new session.
 
 ## Configuration
 
@@ -183,7 +192,7 @@ npm run build
 selected packages. The lockfile is committed. Tests use in-memory gateways and an
 in-memory MCP transport; they never touch a live board.
 
-Current integration state: the two skills' board references still instruct agents
-to call `gh api graphql` directly, and the role packages do not reference this
-server yet. Pointing the skills at these tools and declaring the server in the
-role packages is the remaining work.
+Integration state: the two role packages name this server's tools in their agent
+`tools` lists. The skills' board references still instruct agents to call
+`gh api graphql` directly; switching the skills over to these tools is the
+remaining work.

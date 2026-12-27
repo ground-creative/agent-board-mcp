@@ -5,7 +5,7 @@ import * as z from "zod/v4";
 import { BoardService, PolicyError } from "./board-service.js";
 import { loadConfig } from "./config.js";
 import { GhBoardGateway } from "./github.js";
-import type { BoardSelector } from "./types.js";
+import type { CallContext, Role } from "./types.js";
 
 type Register = (
   name: string,
@@ -60,7 +60,6 @@ const boardInput = z.object({
     .min(1)
     .describe('Project field value, e.g. "Jinda Website", or "all" for every project on the board'),
 });
-const scratchpadInput = boardInput;
 const cardInput = boardInput.extend({
   repository: z.string().describe("GitHub repository in owner/repo form"),
   number: z.number().int().positive().describe("GitHub issue number, not the project item ID"),
@@ -71,26 +70,29 @@ const handoffInput = cardInput.extend({
   pr_url: z.string().url().describe("Open pull request targeting dev"),
 });
 
-type BoardArgs = { org?: string | undefined; project_number?: number | undefined; project: string };
+type BoardArgs = {
+  org?: string | undefined;
+  project_number?: number | undefined;
+  project: string;
+};
 
-function selector(args: BoardArgs): BoardSelector {
-  const result: BoardSelector = { project: args.project };
-  if (args.org !== undefined) result.org = args.org;
-  if (args.project_number !== undefined) result.projectNumber = args.project_number;
-  return result;
-}
-
-function registerTool(server: McpServer, role: "developer" | "devops", service: BoardService): void {
+function registerTool(server: McpServer, role: Role, service: BoardService): void {
+  const context = (args: BoardArgs): CallContext => {
+    const ctx: CallContext = { role, project: args.project };
+    if (args.org !== undefined) ctx.org = args.org;
+    if (args.project_number !== undefined) ctx.projectNumber = args.project_number;
+    return ctx;
+  };
   const register = server.registerTool.bind(server) as unknown as Register;
 
   register(
     "board_whoami",
     {
       title: "Board identity",
-      description: "Return the authenticated GitHub account and the configured board role.",
+      description: "Return the authenticated GitHub account and this server's role.",
       inputSchema: z.object({}),
     },
-    async () => call(() => service.whoami()),
+    async () => call(() => service.whoami({ role, project: "all" })),
   );
 
   register(
@@ -98,10 +100,10 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
     {
       title: "Board triage",
       description:
-        "Return cards that are this role's turn on the board. Filter by `project` to one Project field value, or pass \"all\" to cover the whole board. Developer cards are Todo, Requires followup or In progress; DevOps cards are Waiting or In review, plus every devops scratchpad in scope.",
+        'Return cards that are this role\'s turn on the board. Filter by `project` to one Project field value, or pass "all" to cover the whole board. Developer cards are Todo, Requires followup or In progress; DevOps cards are Waiting or In review, plus every devops scratchpad in scope.',
       inputSchema: boardInput,
     },
-    async (args: BoardArgs) => call(() => service.triage(selector(args))),
+    async (args: z.infer<typeof boardInput>) => call(() => service.triage(context(args))),
   );
 
   register(
@@ -112,123 +114,124 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
       inputSchema: cardInput,
     },
     async ({ repository, number, ...args }: z.infer<typeof cardInput>) =>
-      call(() => service.getCard(selector(args), repository, number)),
+      call(() => service.getCard(context(args), repository, number)),
   );
 
   if (role === "developer") {
-    register(
-      "developer_start_card",
-      {
-        title: "Start a Developer card",
-        description:
-          "Move a card from Todo, Requires followup or Waiting to In progress. Enforces one active Developer card and preserves assignee and issue state.",
-        inputSchema: cardInput,
-      },
-      async ({ repository, number, ...args }: z.infer<typeof cardInput>) =>
-        call(() => service.developerStartCard(selector(args), repository, number)),
-    );
+  register(
+    "developer_start_card",
+    {
+      title: "Start a Developer card",
+      description:
+        "Move a card from Todo, Requires followup or Waiting to In progress. Enforces one active Developer card and preserves assignee and issue state.",
+      inputSchema: cardInput,
+    },
+    async ({ repository, number, ...args }: z.infer<typeof cardInput>) =>
+      call(() => service.developerStartCard(context(args), repository, number)),
+  );
 
-    register(
-      "developer_ask_question",
-      {
-        title: "Ask a Reviewer question",
-        description:
-          "Post a signed question and move the card to Waiting so the Reviewer/DevOps can answer. Never sets Done or In review.",
-        inputSchema: questionInput,
-      },
-      async ({ repository, number, question, ...args }: z.infer<typeof questionInput>) =>
-        call(() => service.developerAskQuestion(selector(args), repository, number, question)),
-    );
+  register(
+    "developer_ask_question",
+    {
+      title: "Ask a Reviewer question",
+      description:
+        "Post a signed question and move the card to Waiting so the Reviewer/DevOps can answer. Never sets Done or In review.",
+      inputSchema: questionInput,
+    },
+    async ({ repository, number, question, ...args }: z.infer<typeof questionInput>) =>
+      call(() => service.developerAskQuestion(context(args), repository, number, question)),
+  );
 
-    register(
-      "developer_handoff_card",
-      {
-        title: "Hand off a Developer card",
-        description:
-          "Post a completion report, verify the pull request is open, unmerged and targets dev, then move the card to Waiting for DevOps.",
-        inputSchema: handoffInput,
-      },
-      async ({ repository, number, report, pr_url, ...args }: z.infer<typeof handoffInput>) =>
-        call(() => service.developerHandoffCard(selector(args), repository, number, report, pr_url)),
-    );
+  register(
+    "developer_handoff_card",
+    {
+      title: "Hand off a Developer card",
+      description:
+        "Post a completion report, verify the pull request is open, unmerged and targets dev, then move the card to Waiting for DevOps.",
+      inputSchema: handoffInput,
+    },
+    async ({ repository, number, report, pr_url, ...args }: z.infer<typeof handoffInput>) =>
+      call(() => service.developerHandoffCard(context(args), repository, number, report, pr_url)),
+  );
+
   }
 
   if (role === "devops") {
-    register(
-      "devops_read_scratchpad",
-      {
-        title: "Read DevOps scratchpad",
-        description: "Read the [devops scratchpad] <project> draft on the selected board.",
-        inputSchema: scratchpadInput,
-      },
-      async (args: z.infer<typeof scratchpadInput>) =>
-        call(() => service.devopsReadScratchpad(selector(args), args.project)),
-    );
+  register(
+    "devops_read_scratchpad",
+    {
+      title: "Read DevOps scratchpad",
+      description: "Read the [devops scratchpad] <project> draft on the selected board.",
+      inputSchema: boardInput,
+    },
+    async (args: z.infer<typeof boardInput>) =>
+      call(() => service.devopsReadScratchpad(context(args), args.project)),
+  );
 
-    register(
-      "devops_write_scratchpad",
-      {
-        title: "Write DevOps scratchpad",
-        description:
-          "Replace the scratchpad body with the complete working-set document, rebuilt from the board and the open cards. Read back and verified.",
-        inputSchema: scratchpadInput.extend({ body: z.string().min(1).describe("The complete scratchpad body") }),
-      },
-      async (args: z.infer<typeof scratchpadInput> & { body: string }) =>
-        call(() => service.devopsWriteScratchpad(selector(args), args.project, args.body)),
-    );
+  register(
+    "devops_write_scratchpad",
+    {
+      title: "Write DevOps scratchpad",
+      description:
+        "Replace the scratchpad body with the complete working-set document, rebuilt from the board and the open cards. Read back and verified.",
+      inputSchema: boardInput.extend({ body: z.string().min(1).describe("The complete scratchpad body") }),
+    },
+    async (args: z.infer<typeof boardInput> & { body: string }) =>
+      call(() => service.devopsWriteScratchpad(context(args), args.project, args.body)),
+  );
 
-    register(
-      "devops_review_card",
-      {
-        title: "Start DevOps review",
-        description:
-          "Require the project's DevOps scratchpad to exist and be assigned to the DevOps account, then move a Waiting card to In review.",
-        inputSchema: cardInput,
-      },
-      async ({ repository, number, ...args }: z.infer<typeof cardInput>) =>
-        call(() => service.devopsReviewCard(selector(args), repository, number)),
-    );
+  register(
+    "devops_review_card",
+    {
+      title: "Start DevOps review",
+      description:
+        "Require the project's DevOps scratchpad to exist and be assigned to the DevOps account, then move a Waiting card to In review.",
+      inputSchema: cardInput,
+    },
+    async ({ repository, number, ...args }: z.infer<typeof cardInput>) =>
+      call(() => service.devopsReviewCard(context(args), repository, number)),
+  );
 
-    register(
-      "devops_return_card",
-      {
-        title: "Return a card",
-        description:
-          "Require the project scratchpad, post the reason and move an In review card to Requires followup for the Developer.",
-        inputSchema: cardInput.extend({ reason: z.string().min(1) }),
-      },
-      async ({ repository, number, reason, ...args }: z.infer<typeof cardInput> & { reason: string }) =>
-        call(() => service.devopsReturnCard(selector(args), repository, number, reason)),
-    );
+  register(
+    "devops_return_card",
+    {
+      title: "Return a card",
+      description:
+        "Require the project scratchpad, post the reason and move an In review card to Requires followup for the Developer.",
+      inputSchema: cardInput.extend({ reason: z.string().min(1) }),
+    },
+    async ({ repository, number, reason, ...args }: z.infer<typeof cardInput> & { reason: string }) =>
+      call(() => service.devopsReturnCard(context(args), repository, number, reason)),
+  );
 
-    register(
-      "devops_complete_card",
-      {
-        title: "Complete a card",
-        description:
-          "Require the project scratchpad, post the completion note and move an In review card to Done. Production still needs separate verification.",
-        inputSchema: cardInput.extend({ note: z.string().min(1) }),
-      },
-      async ({ repository, number, note, ...args }: z.infer<typeof cardInput> & { note: string }) =>
-        call(() => service.devopsCompleteCard(selector(args), repository, number, note)),
-    );
+  register(
+    "devops_complete_card",
+    {
+      title: "Complete a card",
+      description:
+        "Require the project scratchpad, post the completion note and move an In review card to Done. Production still needs separate verification.",
+      inputSchema: cardInput.extend({ note: z.string().min(1) }),
+    },
+    async ({ repository, number, note, ...args }: z.infer<typeof cardInput> & { note: string }) =>
+      call(() => service.devopsCompleteCard(context(args), repository, number, note)),
+  );
 
-    register(
-      "devops_verify_production",
-      {
-        title: "Verify production",
-        description:
-          "Require the project scratchpad, post live verification evidence and move a Done card to Production.",
-        inputSchema: cardInput.extend({ evidence: z.string().min(1) }),
-      },
-      async ({ repository, number, evidence, ...args }: z.infer<typeof cardInput> & { evidence: string }) =>
-        call(() => service.devopsVerifyProduction(selector(args), repository, number, evidence)),
-    );
+  register(
+    "devops_verify_production",
+    {
+      title: "Verify production",
+      description:
+        "Require the project scratchpad, post live verification evidence and move a Done card to Production.",
+      inputSchema: cardInput.extend({ evidence: z.string().min(1) }),
+    },
+    async ({ repository, number, evidence, ...args }: z.infer<typeof cardInput> & { evidence: string }) =>
+      call(() => service.devopsVerifyProduction(context(args), repository, number, evidence)),
+  );
   }
 }
 
 export function createServer(service: BoardService): McpServer {
-  const server = new McpServer({ name: "agent-board-mcp", version: "0.1.0" });
+  const server = new McpServer({ name: "agent-board-mcp", version: "0.2.0" });
   registerTool(server, service.config().role, service);
   return server;
 }

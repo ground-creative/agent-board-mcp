@@ -27,7 +27,6 @@ function fail(message) {
 
 function parseArgs(argv) {
   const result = {
-    role: undefined,
     org: undefined,
     projectNumber: undefined,
     mcpFile: defaultMcpFile,
@@ -35,20 +34,17 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const next = argv[index + 1];
-    if (arg === "--role") result.role = next;
-    else if (arg === "--org") result.org = next;
+    if (arg === "--org") result.org = next;
     else if (arg === "--project-number") result.projectNumber = next;
     else if (arg === "--mcp-file") result.mcpFile = resolve(next);
     else if (arg === "--help" || arg === "-h") {
       console.log(
-        `Usage: npm run install:mcp -- --role <developer|devops> [--org <org>] [--project-number <number>]\n\nBoard defaults are optional; each tool call can pass org and project_number instead.\nOptional: --mcp-file <path> (default: ${defaultMcpFile})`,
+        `Usage: npm run install:mcp -- [--org <org>] [--project-number <number>]\n\nInstalls two role-bound MCP servers: agent-board-developer and agent-board-devops.\nEach lists only its role\'s tools. Board and project are passed per tool call.\nOptional: --mcp-file <path> (default: ${defaultMcpFile})`,
       );
       process.exit(0);
     } else fail(`unknown argument: ${arg}`);
     if (arg !== "--help" && arg !== "-h") index += 1;
   }
-  if (!["developer", "devops"].includes(result.role))
-    fail("--role must be developer or devops");
   if (result.org !== undefined && !result.org.trim())
     fail("--org cannot be empty");
   if (
@@ -90,25 +86,29 @@ function install(options) {
   ) {
     current.servers = {};
   }
-  const name = `agent-board-${options.role}`;
-  const env = { AGENT_BOARD_ROLE: options.role };
-  if (options.org) env.AGENT_BOARD_ORG = options.org;
-  if (options.projectNumber)
-    env.AGENT_BOARD_PROJECT_NUMBER = options.projectNumber;
-  current.servers[name] = {
-    type: "stdio",
-    command: "node",
-    args: [buildEntry],
-    env,
-  };
+  // The single-server entry from the per-call-role attempt is no longer used.
+  delete current.servers["agent-board"];
+  for (const role of ["developer", "devops"]) {
+    const env = { AGENT_BOARD_ROLE: role };
+    if (options.org) env.AGENT_BOARD_ORG = options.org;
+    if (options.projectNumber)
+      env.AGENT_BOARD_PROJECT_NUMBER = options.projectNumber;
+    current.servers[`agent-board-${role}`] = {
+      type: "stdio",
+      command: "node",
+      args: [buildEntry],
+      env,
+    };
+  }
   mkdirSync(dirname(options.mcpFile), { recursive: true });
   const temporary = `${options.mcpFile}.tmp-${process.pid}`;
   writeFileSync(temporary, `${JSON.stringify(current, null, 2)}\n`, {
     mode: 0o600,
   });
   renameSync(temporary, options.mcpFile);
-  console.log(`installed ${name} into ${options.mcpFile}`);
-  console.log(`  role: ${options.role}`);
+  console.log(
+    `installed agent-board-developer and agent-board-devops into ${options.mcpFile}`,
+  );
   if (options.org && options.projectNumber) {
     console.log(`  default board: ${options.org}/${options.projectNumber}`);
   } else {

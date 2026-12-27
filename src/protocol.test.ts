@@ -59,7 +59,7 @@ class MinimalGateway implements BoardGateway {
 }
 
 describe("MCP protocol smoke test", () => {
-  it("lists only Developer tools and calls a tool over MCP transport", async () => {
+  it("lists only the Developer tools and calls one over MCP transport", async () => {
     const gateway = new MinimalGateway();
     const service = new BoardService(gateway, { role: "developer" });
     const server = createServer(service);

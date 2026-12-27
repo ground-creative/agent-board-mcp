@@ -4,6 +4,7 @@ import type {
   BoardItem,
   BoardSelector,
   BoardTarget,
+  CallContext,
   CardRef,
   Role,
   Status,
@@ -25,24 +26,24 @@ const DEVOPS_OWNED = new Set<Status>([
 
 export interface BoardService {
   config(): BoardConfig;
-  whoami(): Promise<{ login: string; role: Role }>;
-  triage(board: BoardSelector): Promise<{ cards: BoardItem[]; scratchpads: BoardItem[] }>;
-  getCard(board: BoardSelector, repository: string, number: number): Promise<BoardItem>;
-  developerStartCard(board: BoardSelector, repository: string, number: number): Promise<BoardItem>;
-  developerAskQuestion(board: BoardSelector, repository: string, number: number, question: string): Promise<BoardItem>;
+  whoami(ctx: CallContext): Promise<{ login: string; role: Role }>;
+  triage(ctx: CallContext): Promise<{ cards: BoardItem[]; scratchpads: BoardItem[] }>;
+  getCard(ctx: CallContext, repository: string, number: number): Promise<BoardItem>;
+  developerStartCard(ctx: CallContext, repository: string, number: number): Promise<BoardItem>;
+  developerAskQuestion(ctx: CallContext, repository: string, number: number, question: string): Promise<BoardItem>;
   developerHandoffCard(
-    board: BoardSelector,
+    ctx: CallContext,
     repository: string,
     number: number,
     report: string,
     prUrl: string,
   ): Promise<BoardItem>;
-  devopsReadScratchpad(board: BoardSelector, project: string): Promise<BoardItem | null>;
-  devopsWriteScratchpad(board: BoardSelector, project: string, body: string): Promise<BoardItem>;
-  devopsReviewCard(board: BoardSelector, repository: string, number: number): Promise<BoardItem>;
-  devopsReturnCard(board: BoardSelector, repository: string, number: number, reason: string): Promise<BoardItem>;
-  devopsCompleteCard(board: BoardSelector, repository: string, number: number, note: string): Promise<BoardItem>;
-  devopsVerifyProduction(board: BoardSelector, repository: string, number: number, evidence: string): Promise<BoardItem>;
+  devopsReadScratchpad(ctx: CallContext, project: string): Promise<BoardItem | null>;
+  devopsWriteScratchpad(ctx: CallContext, project: string, body: string): Promise<BoardItem>;
+  devopsReviewCard(ctx: CallContext, repository: string, number: number): Promise<BoardItem>;
+  devopsReturnCard(ctx: CallContext, repository: string, number: number, reason: string): Promise<BoardItem>;
+  devopsCompleteCard(ctx: CallContext, repository: string, number: number, note: string): Promise<BoardItem>;
+  devopsVerifyProduction(ctx: CallContext, repository: string, number: number, evidence: string): Promise<BoardItem>;
 }
 
 export class BoardService implements BoardService {
@@ -55,16 +56,12 @@ export class BoardService implements BoardService {
     return this.cfg;
   }
 
-  private role(): Role {
-    return this.cfg.role;
+  private assertDeveloper(ctx: CallContext): void {
+    if (ctx.role !== "developer") throw new PolicyError("this tool is available only to the Developer role");
   }
 
-  private assertDeveloper(): void {
-    if (this.role() !== "developer") throw new PolicyError("this tool is available only to the Developer role");
-  }
-
-  private assertDevops(): void {
-    if (this.role() !== "devops") throw new PolicyError("this tool is available only to the DevOps role");
+  private assertDevops(ctx: CallContext): void {
+    if (ctx.role !== "devops") throw new PolicyError("this tool is available only to the DevOps role");
   }
 
   /** Resolve the target board, falling back to optional env defaults. */
@@ -124,12 +121,12 @@ export class BoardService implements BoardService {
     return after;
   }
 
-  async whoami(): Promise<{ login: string; role: Role }> {
+  async whoami(ctx: CallContext): Promise<{ login: string; role: Role }> {
     const viewer = await this.gateway.viewer();
-    return { login: viewer.login, role: this.role() };
+    return { login: viewer.login, role: ctx.role };
   }
 
-  async triage(selector: BoardSelector): Promise<{ cards: BoardItem[]; scratchpads: BoardItem[] }> {
+  async triage(selector: CallContext): Promise<{ cards: BoardItem[]; scratchpads: BoardItem[] }> {
     const viewer = await this.gateway.viewer();
     const items = await this.gateway.listProjectItems(this.board(selector));
     const scratchpads = items.filter(
@@ -142,7 +139,7 @@ export class BoardService implements BoardService {
       if (item.type !== "ISSUE" || item.state !== "OPEN" || !this.inScope(item, selector) || item.status === null) {
         return false;
       }
-      if (this.role() === "developer") {
+      if (selector.role === "developer") {
         return item.assignees.includes(viewer.login) && DEV_TURN.has(item.status);
       }
       return item.status === "Waiting" || item.status === "In review";
@@ -150,11 +147,11 @@ export class BoardService implements BoardService {
     return { cards, scratchpads };
   }
 
-  async getCard(selector: BoardSelector, repository: string, number: number): Promise<BoardItem> {
+  async getCard(selector: CallContext, repository: string, number: number): Promise<BoardItem> {
     return this.itemFor(selector, repositoryRef(repository, number));
   }
 
-  private async developerItem(selector: BoardSelector, repository: string, number: number): Promise<BoardItem> {
+  private async developerItem(selector: CallContext, repository: string, number: number): Promise<BoardItem> {
     const item = await this.itemFor(selector, repositoryRef(repository, number));
     if (item.type !== "ISSUE") throw new PolicyError("Developer operations require an issue-backed card");
     if (item.state !== "OPEN") throw new PolicyError("card issue is not open");
@@ -165,7 +162,7 @@ export class BoardService implements BoardService {
     return item;
   }
 
-  private async devopsItem(selector: BoardSelector, repository: string, number: number): Promise<BoardItem> {
+  private async devopsItem(selector: CallContext, repository: string, number: number): Promise<BoardItem> {
     const item = await this.itemFor(selector, repositoryRef(repository, number));
     if (item.type !== "ISSUE") throw new PolicyError("DevOps operations require an issue-backed card");
     if (item.state !== "OPEN") throw new PolicyError("card issue is not open");
@@ -178,8 +175,8 @@ export class BoardService implements BoardService {
     }
   }
 
-  async developerStartCard(selector: BoardSelector, repository: string, number: number): Promise<BoardItem> {
-    this.assertDeveloper();
+  async developerStartCard(selector: CallContext, repository: string, number: number): Promise<BoardItem> {
+    this.assertDeveloper(selector);
     const item = await this.developerItem(selector, repository, number);
     this.assertDevStatus(item, new Set(["Todo", "Requires followup"]));
     const viewer = await this.gateway.viewer();
@@ -204,8 +201,8 @@ export class BoardService implements BoardService {
     return this.readBack(selector, item, "In progress", before, beforeState);
   }
 
-  async developerAskQuestion(selector: BoardSelector, repository: string, number: number, question: string): Promise<BoardItem> {
-    this.assertDeveloper();
+  async developerAskQuestion(selector: CallContext, repository: string, number: number, question: string): Promise<BoardItem> {
+    this.assertDeveloper(selector);
     const item = await this.developerItem(selector, repository, number);
     this.assertDevStatus(item, new Set(["In progress", "Requires followup", "Todo"]));
     const text = question.trim();
@@ -218,13 +215,13 @@ export class BoardService implements BoardService {
   }
 
   async developerHandoffCard(
-    selector: BoardSelector,
+    selector: CallContext,
     repository: string,
     number: number,
     report: string,
     prUrl: string,
   ): Promise<BoardItem> {
-    this.assertDeveloper();
+    this.assertDeveloper(selector);
     const item = await this.developerItem(selector, repository, number);
     this.assertDevStatus(item, new Set(["In progress"]));
     const text = report.trim();
@@ -251,7 +248,7 @@ export class BoardService implements BoardService {
     return `[devops scratchpad] ${project}`;
   }
 
-  private async scratchpadItem(selector: BoardSelector, project: string): Promise<BoardItem | undefined> {
+  private async scratchpadItem(selector: CallContext, project: string): Promise<BoardItem | undefined> {
     if (!project) throw new PolicyError("project is required to find the DevOps scratchpad");
     const items = await this.gateway.listProjectItems(this.board(selector));
     const title = this.scratchpadTitle(project);
@@ -265,12 +262,12 @@ export class BoardService implements BoardService {
     return matches[0];
   }
 
-  async devopsReadScratchpad(selector: BoardSelector, project: string): Promise<BoardItem | null> {
-    this.assertDevops();
+  async devopsReadScratchpad(selector: CallContext, project: string): Promise<BoardItem | null> {
+    this.assertDevops(selector);
     return (await this.scratchpadItem(selector, project)) ?? null;
   }
 
-  private async requireScratchpad(selector: BoardSelector, project: string): Promise<BoardItem> {
+  private async requireScratchpad(selector: CallContext, project: string): Promise<BoardItem> {
     const scratchpad = await this.scratchpadItem(selector, project);
     if (!scratchpad) {
       throw new PolicyError(`DevOps scratchpad ${this.scratchpadTitle(project)} is required`);
@@ -281,8 +278,8 @@ export class BoardService implements BoardService {
     return scratchpad;
   }
 
-  async devopsWriteScratchpad(selector: BoardSelector, project: string, body: string): Promise<BoardItem> {
-    this.assertDevops();
+  async devopsWriteScratchpad(selector: CallContext, project: string, body: string): Promise<BoardItem> {
+    this.assertDevops(selector);
     const scratchpad = await this.requireScratchpad(selector, project);
     const text = body.trim();
     if (!text) throw new PolicyError("scratchpad body is required");
@@ -298,8 +295,8 @@ export class BoardService implements BoardService {
     return after;
   }
 
-  private async devopsTransitionItem(selector: BoardSelector, repository: string, number: number): Promise<BoardItem> {
-    this.assertDevops();
+  private async devopsTransitionItem(selector: CallContext, repository: string, number: number): Promise<BoardItem> {
+    this.assertDevops(selector);
     const item = await this.devopsItem(selector, repository, number);
     if (item.status === null) throw new PolicyError("card status is empty");
     if (!item.project) throw new PolicyError("card has no Project value");
@@ -307,7 +304,7 @@ export class BoardService implements BoardService {
     return item;
   }
 
-  async devopsReviewCard(selector: BoardSelector, repository: string, number: number): Promise<BoardItem> {
+  async devopsReviewCard(selector: CallContext, repository: string, number: number): Promise<BoardItem> {
     const ref = repositoryRef(repository, number);
     const item = await this.devopsTransitionItem(selector, ref.repository, ref.number);
     if (item.status !== "Waiting") {
@@ -319,7 +316,7 @@ export class BoardService implements BoardService {
     return this.readBack(selector, item, "In review", before, beforeState);
   }
 
-  async devopsReturnCard(selector: BoardSelector, repository: string, number: number, reason: string): Promise<BoardItem> {
+  async devopsReturnCard(selector: CallContext, repository: string, number: number, reason: string): Promise<BoardItem> {
     const ref = repositoryRef(repository, number);
     const item = await this.devopsTransitionItem(selector, ref.repository, ref.number);
     if (item.status !== "In review") {
@@ -335,7 +332,7 @@ export class BoardService implements BoardService {
     return this.readBack(selector, item, "Requires followup", before, beforeState, text);
   }
 
-  async devopsCompleteCard(selector: BoardSelector, repository: string, number: number, note: string): Promise<BoardItem> {
+  async devopsCompleteCard(selector: CallContext, repository: string, number: number, note: string): Promise<BoardItem> {
     const ref = repositoryRef(repository, number);
     const item = await this.devopsTransitionItem(selector, ref.repository, ref.number);
     if (item.status !== "In review") {
@@ -351,7 +348,7 @@ export class BoardService implements BoardService {
     return this.readBack(selector, item, "Done", before, beforeState, text);
   }
 
-  async devopsVerifyProduction(selector: BoardSelector, repository: string, number: number, evidence: string): Promise<BoardItem> {
+  async devopsVerifyProduction(selector: CallContext, repository: string, number: number, evidence: string): Promise<BoardItem> {
     const ref = repositoryRef(repository, number);
     const item = await this.devopsTransitionItem(selector, ref.repository, ref.number);
     if (item.status !== "Done") {
