@@ -38,9 +38,9 @@ its own session.
 
 ## The skills
 
-The skills repository is a catalog of five skills, each one folder with a
-`SKILL.md` and optional `references/`. Two of them are the ones these agents load,
-and the board work in them is what this server is meant to carry out:
+The two roles load one skill each from
+[agent-skills](https://github.com/ground-creative/agent-skills). Their board work
+is what this server is meant to carry out:
 
 - [`dev-rules`](https://github.com/ground-creative/agent-skills/tree/main/skills/dev-rules)
   — the Developer's skill. Coding standards, file placement, configuration and
@@ -56,19 +56,6 @@ and the board work in them is what this server is meant to carry out:
   [board reference](https://github.com/ground-creative/agent-skills/blob/main/skills/devops-rules/references/board.md)
   owns the DevOps scratchpad, the review loop and the `In review` → `Done` →
   `Production` path.
-
-The other three are unrelated to the board:
-
-- [`agent-front-door`](https://github.com/ground-creative/agent-skills/tree/main/skills/agent-front-door)
-  — project knowledge for the open specification on direct agent-to-business
-  communication: the problem, the proposal, the protocol, the conformance ladder,
-  what exists.
-- [`moltbook-ops`](https://github.com/ground-creative/agent-skills/tree/main/skills/moltbook-ops)
-  — operating the Moltbook presence: notifications, posts, a submolt feed,
-  writing comments and replies.
-- [`web-access`](https://github.com/ground-creative/agent-skills/tree/main/skills/web-access)
-  — getting information off the open web and finishing the task with it: a page
-  read, a site's own pages walked, a document fetched, a fact checked.
 
 Both board references now tell the agent to call the GitHub API with
 `gh api graphql` directly. This server is the intended replacement for those
