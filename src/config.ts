@@ -6,18 +6,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BoardConfig {
     throw new Error("AGENT_BOARD_ROLE must be either developer or devops");
   }
   const org = env.AGENT_BOARD_ORG?.trim();
-  if (!org) {
-    throw new Error("AGENT_BOARD_ORG is required");
+  const numberText = env.AGENT_BOARD_PROJECT_NUMBER?.trim();
+  const projectNumber = numberText ? Number(numberText) : undefined;
+  if (projectNumber !== undefined && (!Number.isInteger(projectNumber) || projectNumber <= 0)) {
+    throw new Error("AGENT_BOARD_PROJECT_NUMBER must be a positive integer when set");
   }
-  const projectNumber = Number(env.AGENT_BOARD_PROJECT_NUMBER);
-  if (!Number.isInteger(projectNumber) || projectNumber <= 0) {
-    throw new Error("AGENT_BOARD_PROJECT_NUMBER must be a positive integer");
-  }
-  const projectName = env.AGENT_BOARD_PROJECT?.trim();
   return {
     role: role as Role,
-    org,
-    projectNumber,
-    ...(projectName ? { projectName } : {}),
+    ...(org ? { org } : {}),
+    ...(projectNumber !== undefined ? { projectNumber } : {}),
   };
 }

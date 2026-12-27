@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { BoardService, PolicyError } from "./board-service.js";
+import { BoardService } from "./board-service.js";
 import type {
   BoardConfig,
   BoardGateway,
   BoardItem,
+  BoardSelector,
+  BoardTarget,
   CardRef,
   PullRequest,
   Status,
@@ -16,6 +18,7 @@ class FakeGateway implements BoardGateway {
   statusWrites: Array<{ itemId: string; status: Status }> = [];
   comments: Array<{ itemId: string; body: string }> = [];
   draftBodies: Array<{ itemId: string; body: string }> = [];
+  boards: BoardTarget[] = [];
 
   constructor(
     private readonly current: Viewer,
@@ -28,17 +31,19 @@ class FakeGateway implements BoardGateway {
     return this.current;
   }
 
-  async listProjectItems(): Promise<BoardItem[]> {
+  async listProjectItems(board: BoardTarget): Promise<BoardItem[]> {
+    this.boards.push(board);
     return this.items.map((item) => ({ ...item, assignees: [...item.assignees] }));
   }
 
-  async getItem(ref: CardRef): Promise<BoardItem | undefined> {
+  async getItem(board: BoardTarget, ref: CardRef): Promise<BoardItem | undefined> {
+    this.boards.push(board);
     return this.items.find(
       (item) => item.type === "ISSUE" && item.repository === ref.repository && item.number === ref.number,
     );
   }
 
-  async updateStatus(item: BoardItem, status: Status): Promise<void> {
+  async updateStatus(_board: BoardTarget, item: BoardItem, status: Status): Promise<void> {
     const found = this.items.find((candidate) => candidate.itemId === item.itemId);
     if (!found) throw new Error("fake item missing");
     found.status = status;
@@ -70,9 +75,11 @@ const developer: Viewer = { login: "dev-account", id: "dev-id" };
 const devops: Viewer = { login: "devops-account", id: "ops-id" };
 const repo = "Jinda-Outsourcing-Co-Ltd/JINDA_Website";
 const project = "Jinda Website";
+const board: BoardSelector = { org: "Jinda-Outsourcing-Co-Ltd", projectNumber: 1 };
+const jinda: BoardSelector = { ...board, project };
 
 function config(role: "developer" | "devops"): BoardConfig {
-  return { role, org: "Jinda-Outsourcing-Co-Ltd", projectNumber: 1, projectName: project };
+  return { role };
 }
 
 function card(overrides: Partial<BoardItem> = {}): BoardItem {
@@ -116,11 +123,53 @@ function service(role: "developer" | "devops", items: BoardItem[], viewer = role
   return { gateway, board: new BoardService(gateway, config(role)) };
 }
 
+describe("Board selection", () => {
+  it("uses the per-call board from the tool arguments", async () => {
+    const { gateway, board: svc } = service("developer", [card()]);
+
+    await svc.developerStartCard({ org: "Other-Org", projectNumber: 9 }, repo, 4);
+
+    expect(gateway.boards).toContainEqual({ org: "Other-Org", projectNumber: 9 });
+  });
+
+  it("falls back to AGENT_BOARD_ORG / AGENT_BOARD_PROJECT_NUMBER when the call omits them", async () => {
+    const gateway = new FakeGateway(developer, [card()]);
+    const svc = new BoardService(gateway, {
+      role: "developer",
+      org: "Jinda-Outsourcing-Co-Ltd",
+      projectNumber: 1,
+    });
+
+    await svc.developerStartCard({}, repo, 4);
+
+    expect(gateway.boards).toContainEqual({ org: "Jinda-Outsourcing-Co-Ltd", projectNumber: 1 });
+  });
+
+  it("requires a board when neither the call nor the env supplies one", async () => {
+    const { board: svc } = service("developer", [card()]);
+
+    await expect(svc.developerStartCard({}, repo, 4)).rejects.toThrow(/org is required/);
+  });
+
+  it("treats project: all as every Project value on the board", async () => {
+    const { board: svc } = service("developer", [
+      card({ itemId: "item-4", number: 4, project: "Jinda Website" }),
+      card({ itemId: "item-5", number: 5, project: "Other Project", assignees: [developer.login] }),
+    ]);
+
+    const result = await svc.triage({ ...board, project: "all" });
+    expect(result.cards.map((c) => c.number).sort()).toEqual([4, 5]);
+
+    const scoped = await svc.triage(jinda);
+    expect(scoped.cards.map((c) => c.number)).toEqual([4]);
+  });
+});
+
 describe("Developer policy", () => {
   it("starts a Todo card and reads back In progress with assignee and issue state unchanged", async () => {
-    const { gateway, board } = service("developer", [card({ status: "Todo" })]);
+    const { gateway, board: svc } = service("developer", [card({ status: "Todo" })]);
 
-    const result = await board.developerStartCard(repo, 4);
+    const result = await svc.developerStartCard(jinda, repo, 4);
 
     expect(result.status).toBe("In progress");
     expect(result.assignees).toEqual([developer.login]);
@@ -129,26 +178,26 @@ describe("Developer policy", () => {
   });
 
   it("rejects a card assigned to someone else before any mutation", async () => {
-    const { gateway, board } = service("developer", [card({ status: "Todo", assignees: ["Dangerson77"] })]);
+    const { gateway, board: svc } = service("developer", [card({ status: "Todo", assignees: ["Dangerson77"] })]);
 
-    await expect(board.developerStartCard(repo, 4)).rejects.toThrow(/assigned to dev-account/);
+    await expect(svc.developerStartCard(jinda, repo, 4)).rejects.toThrow(/assigned to dev-account/);
     expect(gateway.statusWrites).toEqual([]);
     expect(gateway.comments).toEqual([]);
   });
 
   it("blocks starting a second active card", async () => {
-    const { gateway, board } = service("developer", [
+    const { gateway, board: svc } = service("developer", [
       card({ itemId: "item-7", contentId: "content-7", number: 7, status: "In progress" }),
       card({ itemId: "item-4", contentId: "content-4", number: 4, status: "Todo" }),
     ]);
 
-    await expect(board.developerStartCard(repo, 4)).rejects.toThrow(/one active Developer card/);
+    await expect(svc.developerStartCard(jinda, repo, 4)).rejects.toThrow(/one active Developer card/);
     expect(gateway.statusWrites).toEqual([]);
   });
 
   it("hands off a started card only with an open unmerged PR into dev", async () => {
     const prUrl = "https://github.com/Jinda-Outsourcing-Co-Ltd/JINDA_Website/pull/11";
-    const { gateway, board } = service("developer", [card({ status: "In progress" })]);
+    const { gateway, board: svc } = service("developer", [card({ status: "In progress" })]);
     gateway.prs[prUrl] = {
       url: prUrl,
       repository: repo,
@@ -159,7 +208,7 @@ describe("Developer policy", () => {
       headRefName: "fix/document-client-ip-header",
     };
 
-    const result = await board.developerHandoffCard(repo, 4, "Implemented and verified.", prUrl);
+    const result = await svc.developerHandoffCard(jinda, repo, 4, "Implemented and verified.", prUrl);
 
     expect(result.status).toBe("Waiting");
     expect(gateway.comments[0]?.body).toContain("Implemented and verified.");
@@ -170,7 +219,7 @@ describe("Developer policy", () => {
 
   it("refuses a PR based on main and does not post or change status", async () => {
     const prUrl = "https://github.com/Jinda-Outsourcing-Co-Ltd/JINDA_Website/pull/12";
-    const { gateway, board } = service("developer", [card({ status: "In progress" })]);
+    const { gateway, board: svc } = service("developer", [card({ status: "In progress" })]);
     gateway.prs[prUrl] = {
       url: prUrl,
       repository: repo,
@@ -181,37 +230,32 @@ describe("Developer policy", () => {
       headRefName: "docs/example",
     };
 
-    await expect(board.developerHandoffCard(repo, 4, "Implemented.", prUrl)).rejects.toThrow(
+    await expect(svc.developerHandoffCard(jinda, repo, 4, "Implemented.", prUrl)).rejects.toThrow(
       /must target dev/,
     );
     expect(gateway.statusWrites).toEqual([]);
     expect(gateway.comments).toEqual([]);
   });
 
-  it("refuses a card outside the configured project and a Developer calling DevOps tools", async () => {
-    const { gateway, board } = service("developer", [card({ project: "Other Project" })]);
+  it("refuses a card outside the selected project and a Developer calling DevOps tools", async () => {
+    const { gateway, board: svc } = service("developer", [card({ project: "Other Project" })]);
 
-    await expect(board.developerStartCard(repo, 4)).rejects.toThrow(/outside Jinda Website/);
-    await expect(board.devopsCompleteCard(repo, 4, "done")).rejects.toThrow(/only to the DevOps role/);
+    await expect(svc.developerStartCard(jinda, repo, 4)).rejects.toThrow(/outside project Jinda Website/);
+    await expect(svc.devopsCompleteCard(jinda, repo, 4, "done")).rejects.toThrow(/only to the DevOps role/);
     expect(gateway.statusWrites).toEqual([]);
   });
 
-  it("works across projects when no Project scope is configured", async () => {
-    const gateway = new FakeGateway(developer, [card({ project: "Other Project" })]);
-    const board = new BoardService(gateway, {
-      role: "developer",
-      org: "Jinda-Outsourcing-Co-Ltd",
-      projectNumber: 1,
-    });
+  it("works across projects when no project filter is passed", async () => {
+    const { gateway, board: svc } = service("developer", [card({ project: "Other Project" })]);
 
-    const result = await board.developerStartCard(repo, 4);
+    const result = await svc.developerStartCard(board, repo, 4);
     expect(result.status).toBe("In progress");
   });
 
   it("asks a question and returns the card to Waiting", async () => {
-    const { gateway, board } = service("developer", [card({ status: "In progress" })]);
+    const { gateway, board: svc } = service("developer", [card({ status: "In progress" })]);
 
-    const result = await board.developerAskQuestion(repo, 4, "Should the field be optional?");
+    const result = await svc.developerAskQuestion(jinda, repo, 4, "Should the field be optional?");
 
     expect(result.status).toBe("Waiting");
     expect(gateway.comments[0]?.body).toContain("Should the field be optional?");
@@ -220,40 +264,40 @@ describe("Developer policy", () => {
 });
 
 describe("DevOps policy", () => {
-  it("returns a missing scratchpad as null instead of failing triage", async () => {
-    const { board } = service("devops", [card({ status: "Waiting" })]);
+  it("returns the devops scratchpads found in scope during triage", async () => {
+    const { board: svc } = service("devops", [card({ status: "Waiting" }), scratchpad()]);
 
-    const result = await board.triage();
+    const result = await svc.triage(jinda);
 
-    expect(result.scratchpad).toBeUndefined();
+    expect(result.scratchpads).toHaveLength(1);
     expect(result.cards).toHaveLength(1);
   });
 
   it("requires the project scratchpad before DevOps operations", async () => {
-    const { gateway, board } = service("devops", [card({ status: "Waiting" })]);
+    const { gateway, board: svc } = service("devops", [card({ status: "Waiting" })]);
 
-    await expect(board.devopsReviewCard(repo, 4)).rejects.toThrow(/scratchpad/);
-    await expect(board.devopsCompleteCard(repo, 4, "done")).rejects.toThrow(/scratchpad/);
+    await expect(svc.devopsReviewCard(jinda, repo, 4)).rejects.toThrow(/scratchpad/);
+    await expect(svc.devopsCompleteCard(jinda, repo, 4, "done")).rejects.toThrow(/scratchpad/);
     expect(gateway.statusWrites).toEqual([]);
   });
 
   it("writes the complete scratchpad body and reads it back", async () => {
-    const { gateway, board } = service("devops", [card({ status: "Waiting" }), scratchpad()]);
+    const { gateway, board: svc } = service("devops", [card({ status: "Waiting" }), scratchpad()]);
     const body = "## Current\n\n- Card #4 at Waiting\n\n## Next\n\n- Review card #4";
 
-    const written = await board.devopsWriteScratchpad(body);
+    const written = await svc.devopsWriteScratchpad(board, project, body);
     expect(written.body).toBe(body);
     expect(gateway.draftBodies).toEqual([{ itemId: "draft-scratchpad", body }]);
 
-    const reviewed = await board.devopsReviewCard(repo, 4);
+    const reviewed = await svc.devopsReviewCard(jinda, repo, 4);
     expect(reviewed.status).toBe("In review");
     expect(gateway.statusWrites).toEqual([{ itemId: "item-4", status: "In review" }]);
   });
 
   it("returns an In review card to the Developer with Requires followup", async () => {
-    const { gateway, board } = service("devops", [card({ status: "In review" }), scratchpad()]);
+    const { gateway, board: svc } = service("devops", [card({ status: "In review" }), scratchpad()]);
 
-    const result = await board.devopsReturnCard(repo, 4, "Fix the missing test.");
+    const result = await svc.devopsReturnCard(jinda, repo, 4, "Fix the missing test.");
 
     expect(result.status).toBe("Requires followup");
     expect(gateway.comments[0]?.body).toContain("Fix the missing test.");
@@ -261,27 +305,27 @@ describe("DevOps policy", () => {
   });
 
   it("completes an In review card to Done and production requires Done first", async () => {
-    const { gateway, board } = service("devops", [card({ status: "In review" }), scratchpad()]);
+    const { board: svc } = service("devops", [card({ status: "In review" }), scratchpad()]);
 
-    const done = await board.devopsCompleteCard(repo, 4, "Accepted.");
+    const done = await svc.devopsCompleteCard(jinda, repo, 4, "Accepted.");
     expect(done.status).toBe("Done");
-    const production = await board.devopsVerifyProduction(repo, 4, "Live smoke test passed.");
+    const production = await svc.devopsVerifyProduction(jinda, repo, 4, "Live smoke test passed.");
     expect(production.status).toBe("Production");
   });
 
   it("refuses production verification before a card is Done", async () => {
-    const { gateway, board } = service("devops", [card({ status: "In review" }), scratchpad()]);
+    const { gateway, board: svc } = service("devops", [card({ status: "In review" }), scratchpad()]);
 
-    await expect(board.devopsVerifyProduction(repo, 4, "Live smoke test passed.")).rejects.toThrow(
+    await expect(svc.devopsVerifyProduction(jinda, repo, 4, "Live smoke test passed.")).rejects.toThrow(
       /must be Done/,
     );
     expect(gateway.statusWrites).toEqual([]);
   });
 
   it("refuses a Developer toggling a DevOps transition through the service", async () => {
-    const { gateway, board } = service("developer", [card({ status: "In review" }), scratchpad()]);
+    const { gateway, board: svc } = service("developer", [card({ status: "In review" }), scratchpad()]);
 
-    await expect(board.devopsCompleteCard(repo, 4, "Accepted.")).rejects.toThrow(/only to the DevOps role/);
+    await expect(svc.devopsCompleteCard(jinda, repo, 4, "Accepted.")).rejects.toThrow(/only to the DevOps role/);
     expect(gateway.statusWrites).toEqual([]);
   });
 });

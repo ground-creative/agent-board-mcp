@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { BoardService } from "./board-service.js";
 import { createServer } from "./index.js";
-import type { BoardGateway, BoardItem, CardRef, PullRequest, Status, Viewer } from "./types.js";
+import type { BoardGateway, BoardItem, BoardTarget, CardRef, PullRequest, Status, Viewer } from "./types.js";
 
 const repo = "Jinda-Outsourcing-Co-Ltd/JINDA_Website";
 const project = "Jinda Website";
@@ -31,15 +31,15 @@ class MinimalGateway implements BoardGateway {
     return developer;
   }
 
-  async listProjectItems(): Promise<BoardItem[]> {
+  async listProjectItems(_board: BoardTarget): Promise<BoardItem[]> {
     return [{ ...this.item, assignees: [...this.item.assignees] }];
   }
 
-  async getItem(ref: CardRef): Promise<BoardItem | undefined> {
+  async getItem(_board: BoardTarget, ref: CardRef): Promise<BoardItem | undefined> {
     return ref.repository === repo && ref.number === 1 ? this.item : undefined;
   }
 
-  async updateStatus(item: BoardItem, status: Status): Promise<void> {
+  async updateStatus(_board: BoardTarget, item: BoardItem, status: Status): Promise<void> {
     if (item.itemId !== this.item.itemId) throw new Error("unexpected item");
     this.item.status = status;
   }
@@ -61,12 +61,7 @@ class MinimalGateway implements BoardGateway {
 describe("MCP protocol smoke test", () => {
   it("lists only Developer tools and calls a tool over MCP transport", async () => {
     const gateway = new MinimalGateway();
-    const service = new BoardService(gateway, {
-      role: "developer",
-      org: "Jinda-Outsourcing-Co-Ltd",
-      projectNumber: 1,
-      projectName: project,
-    });
+    const service = new BoardService(gateway, { role: "developer" });
     const server = createServer(service);
     const client = new Client({ name: "agent-board-test", version: "0.1.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -84,7 +79,13 @@ describe("MCP protocol smoke test", () => {
 
       const called = await client.callTool({
         name: "developer_start_card",
-        arguments: { repository: repo, number: 1 },
+        arguments: {
+          org: "Jinda-Outsourcing-Co-Ltd",
+          project_number: 1,
+          project,
+          repository: repo,
+          number: 1,
+        },
       });
       expect(called.isError).toBeFalsy();
       const text = called.content.find((block) => block.type === "text");

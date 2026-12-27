@@ -14,10 +14,14 @@ ships). Each role runs its own server process with `AGENT_BOARD_ROLE` set.
   tools and the Developer tools; a DevOps server exposes only the shared tools
   and the DevOps tools. A tool belonging to the other role is not registered, and
   calling one through a mismatched service returns an error.
-- **Board-wide by default; optional project scope.** `AGENT_BOARD_ORG` and
-  `AGENT_BOARD_PROJECT_NUMBER` select the board. If `AGENT_BOARD_PROJECT` is set,
-  only cards with that `Project` value are accepted; if it is omitted, the server
-  works across all projects on the board.
+- **The board is a per-call argument.** Each tool takes `org` and
+  `project_number` — the board named in the working repository's `AGENTS.md` — so
+  one server process serves every repository and every board. `AGENT_BOARD_ORG`
+  and `AGENT_BOARD_PROJECT_NUMBER` are optional defaults for when the call omits
+  them.
+- **The project filter is a query option.** `project` narrows a call to one
+  `Project` field value. Omit it, or pass `"all"`, to cover every project on the
+  board — use that when the operator asks to check everything.
 - **Cards are addressed by `owner/repo` plus issue number**, not by issue number
   alone, so two repositories cannot collide.
 - **Status moves are role-checked.** Only DevOps tools can set `In review`,
@@ -72,8 +76,16 @@ Shared by both roles:
 | Tool | Returns |
 | --- | --- |
 | `board_whoami` | the authenticated GitHub account and the configured role |
-| `board_triage` | the cards it is this role's turn on, in the configured scope |
+| `board_triage` | the cards it is this role's turn on, in the selected board and `project` |
 | `board_get_card` | one card, addressed by `repository` (`owner/repo`) and issue `number` |
+
+Every tool except `board_whoami` accepts the board selector:
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `org` | unless defaulted | GitHub organisation login of the board |
+| `project_number` | unless defaulted | number of the GitHub Projects board |
+| `project` | no | `Project` field value to filter by; omit or `"all"` for the whole board |
 
 Developer role:
 
@@ -87,8 +99,8 @@ DevOps role:
 
 | Tool | Does |
 | --- | --- |
-| `devops_read_scratchpad` | reads the `[devops scratchpad] <project>` draft; optional `project` |
-| `devops_write_scratchpad` | replaces the complete scratchpad body; optional `project` |
+| `devops_read_scratchpad` | reads the `[devops scratchpad] <project>` draft (`project` is required here) |
+| `devops_write_scratchpad` | replaces the complete scratchpad body (`project` is required here) |
 | `devops_review_card` | `Waiting` → `In review` |
 | `devops_return_card` | `In review` → `Requires followup`, posts the reason |
 | `devops_complete_card` | `In review` → `Done`, posts the completion note |
@@ -118,17 +130,19 @@ token is stored in the MCP configuration.
 From a checkout of this repository, run once per role:
 
 ```bash
-npm run install:mcp -- --role developer \
-  --org <org> --project-number <number> --project "<Project value>"
-
-npm run install:mcp -- --role devops \
-  --org <org> --project-number <number> --project "<Project value>"
+npm run install:mcp -- --role developer
+npm run install:mcp -- --role devops
 ```
 
 The installer builds the server if needed and writes `agent-board-developer` and
 `agent-board-devops` entries into `~/.config/Code/User/mcp.json`. Use
 `--mcp-file <path>` to write a workspace `.vscode/mcp.json` instead. Re-running
 for one role replaces only that role's entry.
+
+Optionally pass `--org <org>` and `--project-number <number>` to store default
+board values in the entry; without them each call must supply its own board
+(which is what the tools are designed for, since the board changes per
+repository).
 
 Reload the host and start a new session; each role then sees only its own tools.
 
@@ -137,9 +151,8 @@ Reload the host and start a new session; each role then sees only its own tools.
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `AGENT_BOARD_ROLE` | yes | `developer` or `devops` |
-| `AGENT_BOARD_ORG` | yes | GitHub organisation login |
-| `AGENT_BOARD_PROJECT_NUMBER` | yes | project number from the board URL |
-| `AGENT_BOARD_PROJECT` | no | optional `Project` field value; omit to work across all projects on the board |
+| `AGENT_BOARD_ORG` | no | default `org` when a tool call omits it |
+| `AGENT_BOARD_PROJECT_NUMBER` | no | default `project_number` when a tool call omits it |
 
 The installer sets these per role. A manual stdio entry looks like:
 
@@ -151,10 +164,7 @@ The installer sets these per role. A manual stdio entry looks like:
       "command": "node",
       "args": ["<checkout>/build/index.js"],
       "env": {
-        "AGENT_BOARD_ROLE": "developer",
-        "AGENT_BOARD_ORG": "<org>",
-        "AGENT_BOARD_PROJECT_NUMBER": "<number>",
-        "AGENT_BOARD_PROJECT": "<Project value>"
+        "AGENT_BOARD_ROLE": "developer"
       }
     }
   }

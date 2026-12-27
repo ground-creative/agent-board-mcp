@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type {
-  BoardConfig,
   BoardGateway,
   BoardItem,
+  BoardTarget,
   CardRef,
   Comment,
   PullRequest,
@@ -177,18 +177,16 @@ function errorText(errors: GraphQlError[] | undefined): string {
 }
 
 export class GhBoardGateway implements BoardGateway {
-  private metaCache:
-    | {
-        projectId: string;
-        statusFieldId: string;
-        statusOptions: Map<string, string>;
-      }
-    | undefined;
+  private metaCache = new Map<
+    string,
+    {
+      projectId: string;
+      statusFieldId: string;
+      statusOptions: Map<string, string>;
+    }
+  >();
 
-  constructor(
-    private readonly config: BoardConfig,
-    private readonly ghBin = "gh",
-  ) {}
+  constructor(private readonly ghBin = "gh") {}
 
   private async runGraphQl<T>(
     query: string,
@@ -277,19 +275,19 @@ export class GhBoardGateway implements BoardGateway {
     };
   }
 
-  async listProjectItems(): Promise<BoardItem[]> {
+  async listProjectItems(board: BoardTarget): Promise<BoardItem[]> {
     const items: BoardItem[] = [];
     let cursor: string | null = null;
     for (;;) {
       const data: ItemConnection = await this.runGraphQl<ItemConnection>(ITEMS_QUERY, {
         cursor: cursor ?? "",
-        org: this.config.org,
-        projectNumber: this.config.projectNumber,
+        org: board.org,
+        projectNumber: board.projectNumber,
       });
       const connection = data.organization?.projectV2?.items;
       if (!connection) {
         throw new Error(
-          `Project ${this.config.org}/${this.config.projectNumber} was not accessible`,
+          `Project ${board.org}/${board.projectNumber} was not accessible`,
         );
       }
       for (const node of connection.nodes) {
@@ -305,8 +303,8 @@ export class GhBoardGateway implements BoardGateway {
     return items;
   }
 
-  async getItem(ref: CardRef): Promise<BoardItem | undefined> {
-    const matches = (await this.listProjectItems()).filter(
+  async getItem(board: BoardTarget, ref: CardRef): Promise<BoardItem | undefined> {
+    const matches = (await this.listProjectItems(board)).filter(
       (item) =>
         item.type === "ISSUE" &&
         item.repository === ref.repository &&
@@ -319,15 +317,17 @@ export class GhBoardGateway implements BoardGateway {
     return matches[0];
   }
 
-  private async projectMeta(): Promise<{
+  private async projectMeta(board: BoardTarget): Promise<{
     projectId: string;
     statusFieldId: string;
     statusOptions: Map<string, string>;
   }> {
-    if (this.metaCache) return this.metaCache;
+    const key = `${board.org}/${board.projectNumber}`;
+    const cached = this.metaCache.get(key);
+    if (cached) return cached;
     const data = await this.runGraphQl<ProjectMeta>(PROJECT_META_QUERY, {
-      org: this.config.org,
-      projectNumber: this.config.projectNumber,
+      org: board.org,
+      projectNumber: board.projectNumber,
     });
     const project = data.organization?.projectV2;
     if (!project) throw new Error("Project was not accessible");
@@ -340,17 +340,18 @@ export class GhBoardGateway implements BoardGateway {
       options.set(option.name, option.id);
     }
     if (options.size === 0) throw new Error("Project Status field has no options");
-    this.metaCache = {
+    const meta = {
       projectId: project.id,
       statusFieldId: statusField.id,
       statusOptions: options,
     };
-    return this.metaCache;
+    this.metaCache.set(key, meta);
+    return meta;
   }
 
-  async updateStatus(item: BoardItem, status: BoardItem["status"]): Promise<void> {
+  async updateStatus(board: BoardTarget, item: BoardItem, status: BoardItem["status"]): Promise<void> {
     if (!status) throw new Error("status is required");
-    const meta = await this.projectMeta();
+    const meta = await this.projectMeta(board);
     const optionId = meta.statusOptions.get(status);
     if (!optionId) {
       throw new Error(`Project status ${status} is not configured on the board`);

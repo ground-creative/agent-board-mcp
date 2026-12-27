@@ -12,9 +12,21 @@ export type Status =
 
 export interface BoardConfig {
   role: Role;
+  org?: string;
+  projectNumber?: number;
+}
+
+/** Identifies one GitHub Projects board. */
+export interface BoardTarget {
   org: string;
   projectNumber: number;
-  projectName?: string;
+}
+
+/** A board target plus an optional Project-field filter. "all" means no filter. */
+export interface BoardSelector {
+  org?: string;
+  projectNumber?: number;
+  project?: string;
 }
 
 export interface CardRef {
@@ -62,19 +74,12 @@ export interface PullRequest {
 
 export interface BoardGateway {
   viewer(): Promise<Viewer>;
-  listProjectItems(): Promise<BoardItem[]>;
-  getItem(ref: CardRef): Promise<BoardItem | undefined>;
-  updateStatus(item: BoardItem, status: Status): Promise<void>;
+  listProjectItems(board: BoardTarget): Promise<BoardItem[]>;
+  getItem(board: BoardTarget, ref: CardRef): Promise<BoardItem | undefined>;
+  updateStatus(board: BoardTarget, item: BoardItem, status: Status): Promise<void>;
   addComment(item: BoardItem, body: string): Promise<void>;
   updateDraftBody(item: BoardItem, body: string): Promise<void>;
   getPullRequest(url: string): Promise<PullRequest>;
-}
-
-export interface FocusMarker {
-  repository: string;
-  number: number;
-  note: string;
-  at: string;
 }
 
 export function repositoryRef(repository: string, number: number): CardRef {

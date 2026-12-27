@@ -43,7 +43,7 @@ function parseArgs(argv) {
     else if (arg === "--mcp-file") result.mcpFile = resolve(next);
     else if (arg === "--help" || arg === "-h") {
       console.log(
-        `Usage: npm run install:mcp -- --role <developer|devops> --org <org> --project-number <number> [--project <name>]\n\nWithout --project the server works across the whole board.\nOptional: --mcp-file <path> (default: ${defaultMcpFile})`,
+        `Usage: npm run install:mcp -- --role <developer|devops> [--org <org>] [--project-number <number>]\n\nBoard defaults are optional; each tool call can pass org and project_number instead.\nOptional: --mcp-file <path> (default: ${defaultMcpFile})`,
       );
       process.exit(0);
     } else fail(`unknown argument: ${arg}`);
@@ -51,8 +51,8 @@ function parseArgs(argv) {
   }
   if (!["developer", "devops"].includes(result.role))
     fail("--role must be developer or devops");
-  if (!result.org) fail("--org is required");
-  if (!/^[1-9][0-9]*$/.test(result.projectNumber || ""))
+  if (result.org !== undefined && !result.org.trim()) fail("--org cannot be empty");
+  if (result.projectNumber !== undefined && !/^[1-9][0-9]*$/.test(result.projectNumber))
     fail("--project-number must be a positive integer");
   return result;
 }
@@ -89,12 +89,9 @@ function install(options) {
     current.servers = {};
   }
   const name = `agent-board-${options.role}`;
-  const env = {
-    AGENT_BOARD_ROLE: options.role,
-    AGENT_BOARD_ORG: options.org,
-    AGENT_BOARD_PROJECT_NUMBER: options.projectNumber,
-  };
-  if (options.project) env.AGENT_BOARD_PROJECT = options.project;
+  const env = { AGENT_BOARD_ROLE: options.role };
+  if (options.org) env.AGENT_BOARD_ORG = options.org;
+  if (options.projectNumber) env.AGENT_BOARD_PROJECT_NUMBER = options.projectNumber;
   current.servers[name] = {
     type: "stdio",
     command: "node",
@@ -109,9 +106,13 @@ function install(options) {
   renameSync(temporary, options.mcpFile);
   console.log(`installed ${name} into ${options.mcpFile}`);
   console.log(`  role: ${options.role}`);
-  console.log(
-    `  board: ${options.org}/${options.projectNumber}${options.project ? ` — ${options.project}` : " — all projects"}`,
-  );
+  if (options.org && options.projectNumber) {
+    console.log(
+      `  default board: ${options.org}/${options.projectNumber}${options.project ? ` — ${options.project}` : " — all projects"}`,
+    );
+  } else {
+    console.log("  default board: none — pass org and project_number on each tool call");
+  }
   console.log(`  server: node ${buildEntry}`);
 }
 
