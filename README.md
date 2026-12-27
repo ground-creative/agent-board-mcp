@@ -3,8 +3,11 @@
 A Model Context Protocol server that exposes operations on a GitHub Projects
 board as named tools. It exists so that two agents working the same board do not
 each write their own GraphQL mutations: a **Developer** agent that implements
-changes, and a **DevOps** agent that reviews and ships them. The server enforces
-which role may set which status.
+changes, and a **DevOps** agent that reviews and ships them. Beyond the role
+check on every tool, it validates each operation's preconditions (card belongs to
+the project, assignee, one active Developer card, open PR targeting `dev`,
+scratchpad focus), posts the required comment or report, and reads every write
+back to verify it landed.
 
 The agents and their instructions are maintained in other repositories:
 
