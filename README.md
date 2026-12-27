@@ -1,53 +1,89 @@
 # Agent Board MCP
 
-Role-scoped Model Context Protocol server for GitHub Projects boards. It gives
-Developer and DevOps agents named board operations instead of raw status
-mutations.
+A Model Context Protocol server that gives the Developer and DevOps agents their
+board operations on GitHub Projects as named tools. One project, one role per
+server process.
 
 > The MCP server is an interface boundary, not a credential boundary. It uses
 > the authenticated `gh` CLI. Direct `gh` access must be blocked by a
 > `preToolUse` hook or separated by credentials if hard prevention is needed.
+
+## The two roles
+
+Two agents work the same board and do different jobs:
+
+| Role | Does | On the board |
+| --- | --- | --- |
+| **Developer** | Implements, tests and documents a change | Picks up a `Todo` card, works it at `In progress`, asks questions and hands it back at `Waiting` |
+| **DevOps** | Reviews, merges, deploys and verifies | Picks up a `Waiting` card, reviews it at `In review`, returns it or closes it out at `Done` / `Production` |
+
+Each role runs its own copy of the server — `AGENT_BOARD_ROLE=developer` or
+`AGENT_BOARD_ROLE=devops` — and is given only that role's tools. A tool for the
+other role is refused, so a Developer session cannot set `Done` and a DevOps
+session cannot start Developer work.
+
+## The card lifecycle
+
+A card is a GitHub issue on the project board. Its `Status` field says whose turn
+it is:
+
+| Status | Whose turn | Set by |
+| --- | --- | --- |
+| `Todo` | Developer | the card is created that way |
+| `In progress` | Developer | `developer_start_card` |
+| `Requires followup` | Developer | `devops_return_card` |
+| `Waiting` | DevOps | `developer_ask_question`, `developer_handoff_card` |
+| `In review` | DevOps | `devops_review_card` |
+| `Done` | nobody — finished, not live | `devops_complete_card` |
+| `Production` | nobody — verified live | `devops_verify_production` |
+| `Paused` | nobody | set outside the server |
+
+The Developer never sets `In review`, `Done` or `Production`; DevOps owns those.
+A handover reaches `Waiting` only with a report and an open, unmerged pull request
+whose base is `dev`.
 
 ## What it does
 
 - Works against one configured organisation, project number and `Project` value per
   server process.
 - Identifies a card by repository plus issue number, not issue number alone.
-- Developer operations act only on open cards assigned to the authenticated account.
-- Allows one active Developer card at a time.
-- Developer status moves only between `Todo`/`Requires followup`/`Waiting` and
-  `In progress`; `In review` is not available to the Developer.
-- Developer handover takes a non-empty report and an open, unmerged pull request
-  whose base is `dev`, and leaves the card at `Waiting`.
-- DevOps operations require the project scratchpad, assigned to the authenticated
-  DevOps account and focused on the selected card.
-- Status ownership: `In review`, `Done` and `Production` are DevOps-only.
-- Keeps assignees and issue state unchanged on every write, and reads the card
-  back afterwards.
+- Keeps assignees and issue state unchanged on every write, and reads the card back
+  afterwards.
 - Reads back posted comments and scratchpad entries to confirm they were stored.
+- Developer: acts only on open cards assigned to the authenticated account, allows
+  one active card at a time, moves `Todo`/`Requires followup` to `In progress`, and
+  requires an open `dev` pull request for handover.
+- DevOps: operates only through the project scratchpad, assigned to the DevOps
+  account and focused on the selected card.
 
 ## Tools
 
-Both roles get:
+Every role gets:
 
-- `board_whoami`
-- `board_triage`
-- `board_get_card`
+| Tool | Does |
+| --- | --- |
+| `board_whoami` | authenticated account and configured role |
+| `board_triage` | the cards it is this role's turn on, limited to the project |
+| `board_get_card` | one card by repository and issue number |
 
-Developer only:
+Developer:
 
-- `developer_start_card`
-- `developer_ask_question`
-- `developer_handoff_card`
+| Tool | Does |
+| --- | --- |
+| `developer_start_card` | `Todo` / `Requires followup` → `In progress` |
+| `developer_ask_question` | posts the question and sets `Waiting` |
+| `developer_handoff_card` | posts the report, checks the pull request, sets `Waiting` |
 
-DevOps only:
+DevOps:
 
-- `devops_read_scratchpad`
-- `devops_write_scratchpad`
-- `devops_review_card`
-- `devops_return_card`
-- `devops_complete_card`
-- `devops_verify_production`
+| Tool | Does |
+| --- | --- |
+| `devops_read_scratchpad` | reads the scratchpad and its current focus |
+| `devops_write_scratchpad` | appends an entry, optionally focusing a card |
+| `devops_review_card` | `Waiting` → `In review` |
+| `devops_return_card` | `In review` → `Requires followup`, with the reason |
+| `devops_complete_card` | `In review` → `Done`, with the note |
+| `devops_verify_production` | `Done` → `Production`, with the live evidence |
 
 The `devops_write_scratchpad` tool writes a dated entry and, when given
 `focus_repository` and `focus_number`, stores a marker in the scratchpad body.
@@ -144,7 +180,6 @@ committed; the tests use in-memory gateways and never modify a live board.
 
 ## Role packaging
 
-This repository is standalone and has no board of its own. The same server now
-supports both roles through the two installer entries above: Developer gets only
-Developer tools and DevOps gets only DevOps tools. Do not put credentials in the
+This repository is standalone and has no board of its own. Both roles run this
+one server through the two installer entries above. Do not put credentials in the
 package; the server relies on the host's `gh` authentication.
