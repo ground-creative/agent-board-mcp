@@ -44,6 +44,24 @@ export interface BoardService {
   devopsReturnCard(ctx: CallContext, repository: string, number: number, reason: string): Promise<BoardItem>;
   devopsCompleteCard(ctx: CallContext, repository: string, number: number, note: string): Promise<BoardItem>;
   devopsVerifyProduction(ctx: CallContext, repository: string, number: number, evidence: string): Promise<BoardItem>;
+  createIssueCard(
+    ctx: CallContext,
+    input: {
+      repository: string;
+      title: string;
+      body: string;
+      priority?: string | undefined;
+    },
+  ): Promise<BoardItem>;
+  createDraftCard(
+    ctx: CallContext,
+    project: string,
+    title: string,
+    body: string,
+    priority?: string | undefined,
+  ): Promise<BoardItem>;
+  setCardPriority(ctx: CallContext, repository: string, number: number, priority: string): Promise<BoardItem>;
+  devopsEditDraft(ctx: CallContext, project: string, title: string, body: string): Promise<BoardItem>;
 }
 
 export class BoardService implements BoardService {
@@ -384,6 +402,121 @@ export class BoardService implements BoardService {
     const viewer = await this.gateway.viewer();
     await this.gateway.addComment(item, `${text}\n\n— devops (AI agent) · ${viewer.login}`);
     return this.completeCard(selector, item, "Production");
+  }
+
+  /** New work is handed to the other side, so a new card is always Waiting, never a work-in-progress status. */
+  private assertNewCardStatus(status: string | undefined): void {
+    if (status !== undefined && status !== "Waiting") {
+      throw new PolicyError(`new cards are created at Waiting, got ${status}`);
+    }
+  }
+
+  async createIssueCard(
+    selector: CallContext,
+    input: { repository: string; title: string; body: string; priority?: string | undefined },
+  ): Promise<BoardItem> {
+    if (!input.title.trim()) throw new PolicyError("card title is required");
+    if (!input.body.trim()) throw new PolicyError("card body is required");
+    this.assertNewCardStatus(undefined);
+    const target = this.board(selector);
+    const viewer = await this.gateway.viewer();
+    const created = await this.gateway.createIssue({
+      repository: input.repository,
+      title: input.title.trim(),
+      body: input.body.trim(),
+    });
+    const itemId = await this.gateway.addIssueToBoard(target, created.contentId);
+    await this.gateway.assignIssue(created.contentId, [viewer.login]);
+    const item: BoardItem = {
+      itemId,
+      contentId: created.contentId,
+      type: "ISSUE",
+      repository: input.repository,
+      number: created.number,
+      title: input.title.trim(),
+      body: input.body.trim(),
+      url: created.url,
+      state: "OPEN",
+      status: "Waiting",
+      project: null,
+      assignees: [viewer.login],
+      updatedAt: "",
+      comments: [],
+    };
+    await this.gateway.setFieldValue(target, item, "Project", selector.project);
+    if (input.priority) await this.gateway.setFieldValue(target, item, "Priority", input.priority);
+    await this.gateway.updateStatus(target, item, "Waiting");
+    return this.itemFor(selector, { repository: input.repository, number: created.number });
+  }
+
+  async createDraftCard(
+    selector: CallContext,
+    project: string,
+    title: string,
+    body: string,
+    priority?: string,
+  ): Promise<BoardItem> {
+    this.assertNewCardStatus(undefined);
+    if (!project || project === "all") throw new PolicyError("project is required to create a draft card");
+    if (!title.trim() || !body.trim()) throw new PolicyError("draft title and body are required");
+    const target = this.board(selector);
+    const viewer = await this.gateway.viewer();
+    const created = await this.gateway.createDraftOnBoard(target, { title: title.trim(), body: body.trim() });
+    const item: BoardItem = {
+      itemId: created.itemId,
+      contentId: created.contentId,
+      type: "DRAFT_ISSUE",
+      title: title.trim(),
+      body: body.trim(),
+      status: "Waiting",
+      project,
+      assignees: [viewer.login],
+      updatedAt: "",
+      comments: [],
+    };
+    await this.gateway.setFieldValue(target, item, "Project", project);
+    if (priority) await this.gateway.setFieldValue(target, item, "Priority", priority);
+    await this.gateway.updateStatus(target, item, "Waiting");
+    await this.gateway.updateDraftAssignees(item, [viewer.login]);
+    return this.scratchpadItemByTitle(selector, title.trim());
+  }
+
+  private async scratchpadItemByTitle(selector: CallContext, title: string): Promise<BoardItem> {
+    const items = await this.gateway.listProjectItems(this.board(selector));
+    const found = items.find((item) => item.title === title);
+    if (!found) throw new PolicyError(`created card ${title} was not found on the board`);
+    return found;
+  }
+
+  async setCardPriority(selector: CallContext, repository: string, number: number, priority: string): Promise<BoardItem> {
+    const item = await this.itemFor(selector, repositoryRef(repository, number));
+    await this.gateway.setFieldValue(this.board(selector), item, "Priority", priority);
+    return this.itemFor(selector, repositoryRef(repository, number));
+  }
+
+  async devopsEditDraft(selector: CallContext, project: string, title: string, body: string): Promise<BoardItem> {
+    this.assertDevops(selector);
+    if (!project || project === "all") throw new PolicyError("project is required to edit a draft");
+    const items = await this.gateway.listProjectItems(this.board(selector));
+    const item = items.find(
+      (candidate) =>
+        candidate.type === "DRAFT_ISSUE" &&
+        candidate.title === title &&
+        this.inScope(candidate, { ...selector, project }),
+    );
+    if (!item) throw new PolicyError(`draft ${title} was not found in project ${project}`);
+    const before = [...item.assignees];
+    await this.gateway.updateDraftBody(item, body.trim());
+    const after = await this.itemForDraft(selector, item);
+    if (!sameMembers(after.assignees, before)) throw new PolicyError("write verification failed: draft assignee changed");
+    return after;
+  }
+
+  private async itemForDraft(selector: CallContext, item: BoardItem): Promise<BoardItem> {
+    const items = await this.gateway.listProjectItems(this.board(selector));
+    const found = items.find((candidate) => candidate.itemId === item.itemId);
+    if (!found) throw new PolicyError("draft disappeared after writing");
+    return found;
   }
 }
 

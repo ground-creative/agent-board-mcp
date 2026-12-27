@@ -8,6 +8,9 @@ import type {
   BoardTarget,
   CallContext,
   CardRef,
+  CreatedCard,
+  NewDraftCard,
+  NewIssueCard,
   PullRequest,
   Status,
   Viewer,
@@ -21,6 +24,12 @@ class FakeGateway implements BoardGateway {
   draftBodies: Array<{ itemId: string; body: string }> = [];
   boards: BoardTarget[] = [];
   closedIssues: Array<{ itemId: string; reason: "completed" | "not planned" }> = [];
+  nextNumber = 100;
+  createdIssues: NewIssueCard[] = [];
+  createdDrafts: NewDraftCard[] = [];
+  fieldWrites: Array<{ itemId: string; field: string; value: string }> = [];
+  priorities: Array<{ itemId: string; priority: string }> = [];
+  assigned: Array<{ contentId: string; userLogins: string[] }> = [];
 
   constructor(
     private readonly current: Viewer,
@@ -77,6 +86,57 @@ class FakeGateway implements BoardGateway {
     const pr = this.prs[url];
     if (!pr) throw new Error("fake PR missing");
     return pr;
+  }
+
+  async createIssue(input: NewIssueCard): Promise<{ contentId: string; number: number; url: string }> {
+    this.createdIssues.push(input);
+    this.nextNumber += 1;
+    const number = this.nextNumber;
+    const contentId = `content-${number}`;
+    const url = `https://github.com/${input.repository}/issues/${number}`;
+    const item: BoardItem = {
+      itemId: `item-${number}`, contentId, type: "ISSUE", repository: input.repository, number,
+      title: input.title, body: input.body, url, state: "OPEN", status: "Waiting", project: null,
+      assignees: [], updatedAt: "", comments: [],
+    };
+    this.items.push(item);
+    return { contentId, number, url };
+  }
+
+  async addIssueToBoard(_board: BoardTarget, contentId: string): Promise<string> {
+    return this.items.find((item) => item.contentId === contentId)?.itemId ?? "missing";
+  }
+
+  async createDraftOnBoard(_board: BoardTarget, input: NewDraftCard): Promise<CreatedCard> {
+    this.nextNumber += 1;
+    const itemId = `draft-${this.nextNumber}`;
+    const item: BoardItem = {
+      itemId, contentId: itemId, type: "DRAFT_ISSUE", title: input.title, body: input.body,
+      status: "Waiting", project: null, assignees: [], updatedAt: "", comments: [],
+    };
+    this.items.push(item);
+    this.createdDrafts.push(input);
+    return { itemId, contentId: itemId };
+  }
+
+  async setFieldValue(board: BoardTarget, item: BoardItem, field: "Project" | "Priority" | "Status", value: string): Promise<void> {
+    if (field === "Status") { await this.updateStatus(board, item, value as Status); return; }
+    const found = this.items.find((candidate) => candidate.itemId === item.itemId);
+    if (!found) throw new Error("fake item missing");
+    if (field === "Project") found.project = value;
+    if (field === "Priority") this.priorities.push({ itemId: item.itemId, priority: value });
+    this.fieldWrites.push({ itemId: item.itemId, field, value });
+  }
+
+  async assignIssue(contentId: string, userLogins: string[]): Promise<void> {
+    const found = this.items.find((candidate) => candidate.contentId === contentId);
+    if (!found) throw new Error("fake item missing");
+    found.assignees = [...new Set([...found.assignees, ...userLogins])];
+    this.assigned.push({ contentId, userLogins });
+  }
+
+  async updateDraftAssignees(item: BoardItem, userLogins: string[]): Promise<void> {
+    await this.assignIssue(item.contentId, userLogins);
   }
 }
 
@@ -366,5 +426,56 @@ describe("DevOps policy", () => {
 
     await expect(svc.devopsCompleteCard(devCtx, repo, 4, "Accepted.")).rejects.toThrow(/only to the DevOps role/);
     expect(gateway.statusWrites).toEqual([]);
+  });
+});
+
+describe("Card creation and editing", () => {
+  it("creates an issue-backed card, assigns the caller, sets Project and Priority, and lands at Waiting", async () => {
+    const { gateway, board: svc } = service("developer", []);
+
+    const created = await svc.createIssueCard(devCtx, {
+      repository: repo,
+      title: "Fix: contact form rejects Italian phone numbers",
+      body: "## The task\n\nThe form should accept Italian numbers.",
+      priority: "High",
+    });
+
+    expect(gateway.createdIssues).toHaveLength(1);
+    expect(created.title).toContain("Fix:");
+    expect(created.project).toBe(project);
+    expect(created.status).toBe("Waiting");
+    expect(created.assignees).toContain("dev-account");
+    expect(gateway.priorities).toEqual([{ itemId: created.itemId, priority: "High" }]);
+  });
+
+  it("creates a draft item with no repository, assigned to the caller, at Waiting", async () => {
+    const { gateway, board: svc } = service("developer", []);
+
+    const created = await svc.createDraftCard(devCtx, "New Project", "New project: booking site", "## The task\n\nA booking site.");
+
+    expect(gateway.createdDrafts).toHaveLength(1);
+    expect(created.type).toBe("DRAFT_ISSUE");
+    expect(created.status).toBe("Waiting");
+    expect(created.project).toBe("New Project");
+    expect(created.assignees).toContain("dev-account");
+  });
+
+  it("sets Priority on an existing card and reads it back", async () => {
+    const { gateway, board: svc } = service("developer", [card()]);
+
+    const updated = await svc.setCardPriority(devCtx, repo, 4, "Medium");
+
+    expect(gateway.priorities).toEqual([{ itemId: "item-4", priority: "Medium" }]);
+    expect(updated.itemId).toBe("item-4");
+  });
+
+  it("lets DevOps replace a draft's whole body and read it back", async () => {
+    const { gateway, board: svc } = service("devops", [scratchpad()]);
+    const body = "## Current\n\n- Card #4 at Waiting";
+
+    const updated = await svc.devopsEditDraft(opsAll, project, `[devops scratchpad] ${project}`, body);
+
+    expect(gateway.draftBodies).toEqual([{ itemId: "draft-scratchpad", body }]);
+    expect(updated.body).toBe(body);
   });
 });

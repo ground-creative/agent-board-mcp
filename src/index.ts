@@ -117,6 +117,52 @@ function registerTool(server: McpServer, role: Role, service: BoardService): voi
       call(() => service.getCard(context(args), repository, number)),
   );
 
+  const newCardInput = boardInput.extend({
+    repository: z.string().describe("owner/repo the issue belongs to"),
+    title: z.string().min(1).describe("Card title, e.g. 'Fix: contact form rejects Italian phone numbers'"),
+    body: z.string().min(1).describe("The task and what is needed"),
+    priority: z.enum(["High", "Medium", "Low"]).optional(),
+  });
+  register(
+    "board_create_card",
+    {
+      title: "Create a card",
+      description:
+        "Create a repository-backed issue on the board, assigned to the authenticated account, with its Project field set. New cards always start at Waiting. No unlinked issues are created.",
+      inputSchema: newCardInput,
+    },
+    async ({ repository, title, body, priority, ...args }: z.infer<typeof newCardInput>) =>
+      call(() => service.createIssueCard(context(args), { repository, title, body, priority })),
+  );
+
+  const draftInput = boardInput.extend({
+    title: z.string().min(1),
+    body: z.string().min(1),
+    priority: z.enum(["High", "Medium", "Low"]).optional(),
+  });
+  register(
+    "board_create_draft",
+    {
+      title: "Create a draft item",
+      description:
+        "Create a draft item on the board for work with no repository yet (Project value New Project or Miscellaneous), assigned to the authenticated account. New drafts start at Waiting.",
+      inputSchema: draftInput,
+    },
+    async ({ title, body, priority, ...args }: z.infer<typeof draftInput>) =>
+      call(() => service.createDraftCard(context(args), args.project, title, body, priority)),
+  );
+
+  register(
+    "board_set_priority",
+    {
+      title: "Set card priority",
+      description: "Set the Priority field on a card to High, Medium or Low, then read it back.",
+      inputSchema: cardInput.extend({ priority: z.enum(["High", "Medium", "Low"]) }),
+    },
+    async ({ repository, number, priority, ...args }: z.infer<typeof cardInput> & { priority: string }) =>
+      call(() => service.setCardPriority(context(args), repository, number, priority)),
+  );
+
   if (role === "developer") {
   register(
     "developer_start_card",
@@ -157,6 +203,17 @@ function registerTool(server: McpServer, role: Role, service: BoardService): voi
   }
 
   if (role === "devops") {
+  register(
+    "devops_edit_draft",
+    {
+      title: "Edit a draft item",
+      description: "Replace a draft item's body with the complete new body, then read it back. Used for devops-owned records (scratchpad, environment, project drafts).",
+      inputSchema: boardInput.extend({ title: z.string().min(1), body: z.string().min(1) }),
+    },
+    async ({ title, body, ...args }: z.infer<typeof boardInput> & { title: string; body: string }) =>
+      call(() => service.devopsEditDraft(context(args), args.project, title, body)),
+  );
+
   register(
     "devops_read_scratchpad",
     {

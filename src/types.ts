@@ -78,12 +78,36 @@ export interface PullRequest {
   headRefName: string;
 }
 
+export interface NewIssueCard {
+  repository: string;
+  title: string;
+  body: string;
+}
+
+export interface NewDraftCard {
+  title: string;
+  body: string;
+}
+
+export interface CreatedCard {
+  itemId: string;
+  contentId: string;
+  number?: number;
+  url?: string;
+}
+
 export interface BoardGateway {
   viewer(): Promise<Viewer>;
   listProjectItems(board: BoardTarget): Promise<BoardItem[]>;
   getItem(board: BoardTarget, ref: CardRef): Promise<BoardItem | undefined>;
   updateStatus(board: BoardTarget, item: BoardItem, status: Status): Promise<void>;
   closeIssue(item: BoardItem, reason: "completed" | "not planned"): Promise<void>;
+  createIssue(input: NewIssueCard): Promise<{ contentId: string; number: number; url: string }>;
+  addIssueToBoard(board: BoardTarget, contentId: string): Promise<string>;
+  createDraftOnBoard(board: BoardTarget, input: NewDraftCard): Promise<CreatedCard>;
+  setFieldValue(board: BoardTarget, item: BoardItem, field: "Project" | "Priority" | "Status", value: string): Promise<void>;
+  assignIssue(contentId: string, userLogins: string[]): Promise<void>;
+  updateDraftAssignees(item: BoardItem, userLogins: string[]): Promise<void>;
   addComment(item: BoardItem, body: string): Promise<void>;
   updateDraftBody(item: BoardItem, body: string): Promise<void>;
   getPullRequest(url: string): Promise<PullRequest>;

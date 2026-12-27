@@ -78,11 +78,14 @@ The agents and their instructions are maintained in other repositories:
 
 Shared by both roles:
 
-| Tool             | Returns                                                                  |
-| ---------------- | ------------------------------------------------------------------------ |
-| `board_whoami`   | the authenticated GitHub account and the configured role                 |
-| `board_triage`   | the cards it is this role's turn on, in the selected board and `project` |
-| `board_get_card` | one card, addressed by `repository` (`owner/repo`) and issue `number`    |
+| Tool                 | Returns                                                                  |
+| -------------------- | ------------------------------------------------------------------------ |
+| `board_whoami`       | the authenticated GitHub account and the configured role                 |
+| `board_triage`       | the cards it is this role's turn on, in the selected board and `project` |
+| `board_get_card`     | one card, addressed by `repository` (`owner/repo`) and issue `number`    |
+| `board_create_card`  | a new issue-backed card on the board, assigned to the caller             |
+| `board_create_draft` | a new draft item with no repository (New Project / Miscellaneous)        |
+| `board_set_priority` | sets `Priority` to High / Medium / Low, then reads it back               |
 
 Every tool except `board_whoami` accepts the board selector:
 
@@ -104,6 +107,7 @@ DevOps role:
 
 | Tool                       | Does                                                                    |
 | -------------------------- | ----------------------------------------------------------------------- |
+| `devops_edit_draft`        | replaces a devops-owned draft's complete body, then reads it back       |
 | `devops_read_scratchpad`   | reads the `[devops scratchpad] <project>` draft for the named `project` |
 | `devops_write_scratchpad`  | replaces that scratchpad's complete body                                |
 | `devops_review_card`       | `Waiting` → `In review`                                                 |

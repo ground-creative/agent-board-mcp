@@ -6,6 +6,9 @@ import type {
   BoardTarget,
   CardRef,
   Comment,
+  CreatedCard,
+  NewDraftCard,
+  NewIssueCard,
   PullRequest,
   Viewer,
 } from "./types.js";
@@ -116,6 +119,43 @@ query($org: String!, $projectNumber: Int!) {
   }
 }`;
 
+const REPOSITORY_QUERY = `
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { id }
+}`;
+
+const CREATE_ISSUE_MUTATION = `
+mutation($repositoryId: ID!, $title: String!, $body: String) {
+  createIssue(input: { repositoryId: $repositoryId, title: $title, body: $body }) {
+    issue { id number url }
+  }
+}`;
+
+const ADD_ISSUE_MUTATION = `
+mutation($projectId: ID!, $contentId: ID!) {
+  addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) {
+    item { id }
+  }
+}`;
+
+const CREATE_DRAFT_MUTATION = `
+mutation($projectId: ID!, $title: String!, $body: String) {
+  addProjectV2DraftIssue(input: { projectId: $projectId, title: $title, body: $body }) {
+    projectV2Item { id }
+  }
+}`;
+
+const FIELD_VALUE_MUTATION = `
+mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+  updateProjectV2ItemFieldValue(input: {
+    projectId: $projectId, itemId: $itemId, fieldId: $fieldId,
+    value: { singleSelectOptionId: $optionId }
+  }) { projectV2Item { id } }
+}`;
+
+const USER_QUERY = `
+query($login: String!) { user(login: $login) { id login } }`;
+
 interface GraphQlError {
   message?: string;
 }
@@ -190,6 +230,7 @@ export class GhBoardGateway implements BoardGateway {
       projectId: string;
       statusFieldId: string;
       statusOptions: Map<string, string>;
+      singleSelectFields: Map<string, { fieldId: string; options: Map<string, string> }>;
     }
   >();
 
@@ -328,6 +369,7 @@ export class GhBoardGateway implements BoardGateway {
     projectId: string;
     statusFieldId: string;
     statusOptions: Map<string, string>;
+    singleSelectFields: Map<string, { fieldId: string; options: Map<string, string> }>;
   }> {
     const key = `${board.org}/${board.projectNumber}`;
     const cached = this.metaCache.get(key);
@@ -347,10 +389,18 @@ export class GhBoardGateway implements BoardGateway {
       options.set(option.name, option.id);
     }
     if (options.size === 0) throw new Error("Project Status field has no options");
+    const singleSelectFields = new Map<string, { fieldId: string; options: Map<string, string> }>();
+    for (const field of project.fields.nodes) {
+      if (!field.id || !field.name) continue;
+      const fieldOptions = new Map<string, string>();
+      for (const option of field.options ?? []) fieldOptions.set(option.name, option.id);
+      singleSelectFields.set(field.name, { fieldId: field.id, options: fieldOptions });
+    }
     const meta = {
       projectId: project.id,
       statusFieldId: statusField.id,
       statusOptions: options,
+      singleSelectFields,
     };
     this.metaCache.set(key, meta);
     return meta;
@@ -369,6 +419,81 @@ export class GhBoardGateway implements BoardGateway {
       fieldId: meta.statusFieldId,
       optionId,
     });
+  }
+
+  async createIssue(input: NewIssueCard): Promise<{ contentId: string; number: number; url: string }> {
+    const [owner, name] = input.repository.split("/");
+    const repoData = await this.runGraphQl<{ repository?: { id: string } }>(REPOSITORY_QUERY, { owner, name });
+    if (!repoData.repository?.id) throw new Error(`Repository ${input.repository} is not accessible`);
+    const created = await this.runGraphQl<{
+      createIssue?: { issue?: { id?: string; number?: number; url?: string } };
+    }>(CREATE_ISSUE_MUTATION, { repositoryId: repoData.repository.id, title: input.title, body: input.body });
+    const issue = created.createIssue?.issue;
+    if (!issue?.id || issue.number === undefined || !issue.url) throw new Error("GitHub did not create the issue");
+    return { contentId: issue.id, number: issue.number, url: issue.url };
+  }
+
+  async addIssueToBoard(board: BoardTarget, contentId: string): Promise<string> {
+    const meta = await this.projectMeta(board);
+    const added = await this.runGraphQl<{ addProjectV2ItemById?: { item?: { id?: string } } }>(
+      ADD_ISSUE_MUTATION,
+      { projectId: meta.projectId, contentId },
+    );
+    const itemId = added.addProjectV2ItemById?.item?.id;
+    if (!itemId) throw new Error("GitHub did not add the issue to the board");
+    return itemId;
+  }
+
+  async createDraftOnBoard(board: BoardTarget, input: NewDraftCard): Promise<CreatedCard> {
+    const meta = await this.projectMeta(board);
+    const created = await this.runGraphQl<{ addProjectV2DraftIssue?: { projectV2Item?: { id?: string } } }>(
+      CREATE_DRAFT_MUTATION,
+      { projectId: meta.projectId, title: input.title, body: input.body },
+    );
+    const itemId = created.addProjectV2DraftIssue?.projectV2Item?.id;
+    if (!itemId) throw new Error("GitHub did not create the draft item");
+    return { itemId, contentId: itemId };
+  }
+
+  async setFieldValue(board: BoardTarget, item: BoardItem, field: "Project" | "Priority" | "Status", value: string): Promise<void> {
+    const meta = await this.projectMeta(board);
+    if (field === "Status") {
+      await this.updateStatus(board, item, value as BoardItem["status"]);
+      return;
+    }
+    const spec = meta.singleSelectFields.get(field);
+    if (!spec) throw new Error(`Project has no ${field} field`);
+    const optionId = spec.options.get(value);
+    if (!optionId) throw new Error(`${field} has no option ${value} on this board`);
+    await this.runGraphQl(FIELD_VALUE_MUTATION, {
+      projectId: meta.projectId,
+      itemId: item.itemId,
+      fieldId: spec.fieldId,
+      optionId,
+    });
+  }
+
+  async assignIssue(contentId: string, userLogins: string[]): Promise<void> {
+    if (!userLogins.length) return;
+    const assigneeIds: string[] = [];
+    for (const login of userLogins) {
+      const data = await this.runGraphQl<{ user?: { id?: string } }>(USER_QUERY, { login });
+      if (!data.user?.id) throw new Error(`GitHub user ${login} was not found`);
+      assigneeIds.push(data.user.id);
+    }
+    await this.runGraphQl(
+      `mutation($assignableId: ID!, $assigneeIds: [ID!]!) {
+        addAssigneesToAssignable(input: { assignableId: $assignableId, assigneeIds: $assigneeIds }) {
+          assignable { id }
+        }
+      }`,
+      { assignableId: contentId, assigneeIds },
+    );
+  }
+
+  async updateDraftAssignees(item: BoardItem, userLogins: string[]): Promise<void> {
+    if (item.type !== "DRAFT_ISSUE" || !item.contentId) throw new Error("only a draft item can be assigned");
+    await this.assignIssue(item.contentId, userLogins);
   }
 
   async addComment(item: BoardItem, body: string): Promise<void> {
