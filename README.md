@@ -73,54 +73,54 @@ The agents and their instructions are maintained in other repositories:
 
 Shared by both roles:
 
-| Tool | Returns |
-| --- | --- |
-| `board_whoami` | the authenticated GitHub account and the configured role |
-| `board_triage` | the cards it is this role's turn on, in the selected board and `project` |
-| `board_get_card` | one card, addressed by `repository` (`owner/repo`) and issue `number` |
+| Tool             | Returns                                                                  |
+| ---------------- | ------------------------------------------------------------------------ |
+| `board_whoami`   | the authenticated GitHub account and the configured role                 |
+| `board_triage`   | the cards it is this role's turn on, in the selected board and `project` |
+| `board_get_card` | one card, addressed by `repository` (`owner/repo`) and issue `number`    |
 
 Every tool except `board_whoami` accepts the board selector:
 
-| Argument | Required | Meaning |
-| --- | --- | --- |
-| `org` | unless defaulted | GitHub organisation login of the board |
-| `project_number` | unless defaulted | number of the GitHub Projects board |
-| `project` | yes | `Project` field value, e.g. `Jinda Website`, or `"all"` for the whole board |
+| Argument         | Required         | Meaning                                                                     |
+| ---------------- | ---------------- | --------------------------------------------------------------------------- |
+| `org`            | unless defaulted | GitHub organisation login of the board                                      |
+| `project_number` | unless defaulted | number of the GitHub Projects board                                         |
+| `project`        | yes              | `Project` field value, e.g. `Jinda Website`, or `"all"` for the whole board |
 
 Developer role:
 
-| Tool | Does |
-| --- | --- |
-| `developer_start_card` | `Todo` / `Requires followup` → `In progress` |
-| `developer_ask_question` | posts a signed question, sets `Waiting` |
+| Tool                     | Does                                                                   |
+| ------------------------ | ---------------------------------------------------------------------- |
+| `developer_start_card`   | `Todo` / `Requires followup` → `In progress`                           |
+| `developer_ask_question` | posts a signed question, sets `Waiting`                                |
 | `developer_handoff_card` | posts the completion report, verifies the pull request, sets `Waiting` |
 
 DevOps role:
 
-| Tool | Does |
-| --- | --- |
-| `devops_read_scratchpad` | reads the `[devops scratchpad] <project>` draft for the named `project` |
-| `devops_write_scratchpad` | replaces that scratchpad's complete body |
-| `devops_review_card` | `Waiting` → `In review` |
-| `devops_return_card` | `In review` → `Requires followup`, posts the reason |
-| `devops_complete_card` | `In review` → `Done`, posts the completion note |
-| `devops_verify_production` | `Done` → `Production`, posts the live verification evidence |
+| Tool                       | Does                                                                    |
+| -------------------------- | ----------------------------------------------------------------------- |
+| `devops_read_scratchpad`   | reads the `[devops scratchpad] <project>` draft for the named `project` |
+| `devops_write_scratchpad`  | replaces that scratchpad's complete body                                |
+| `devops_review_card`       | `Waiting` → `In review`                                                 |
+| `devops_return_card`       | `In review` → `Requires followup`, posts the reason                     |
+| `devops_complete_card`     | `In review` → `Done`, posts the completion note                         |
+| `devops_verify_production` | `Done` → `Production`, posts the live verification evidence             |
 
 A server process runs exactly one role (`AGENT_BOARD_ROLE`) and registers only
 that role's tools plus the shared ones.
 
 ## Status flow
 
-| Status | Meaning | Set by |
-| --- | --- | --- |
-| `Todo` | ready for the Developer | created that way |
-| `In progress` | Developer is working it | `developer_start_card` |
-| `Waiting` | DevOps's turn — a question or a handover | `developer_ask_question`, `developer_handoff_card` |
-| `In review` | DevOps is reviewing | `devops_review_card` |
-| `Requires followup` | returned to the Developer | `devops_return_card` |
-| `Done` | reviewed and merged, not yet verified live | `devops_complete_card` |
-| `Production` | verified live | `devops_verify_production` |
-| `Paused` | stopped | outside this server |
+| Status              | Meaning                                    | Set by                                             |
+| ------------------- | ------------------------------------------ | -------------------------------------------------- |
+| `Todo`              | ready for the Developer                    | created that way                                   |
+| `In progress`       | Developer is working it                    | `developer_start_card`                             |
+| `Waiting`           | DevOps's turn — a question or a handover   | `developer_ask_question`, `developer_handoff_card` |
+| `In review`         | DevOps is reviewing                        | `devops_review_card`                               |
+| `Requires followup` | returned to the Developer                  | `devops_return_card`                               |
+| `Done`              | reviewed and merged, not yet verified live | `devops_complete_card`                             |
+| `Production`        | verified live                              | `devops_verify_production`                         |
+| `Paused`            | stopped                                    | outside this server                                |
 
 ## Install
 
@@ -148,11 +148,11 @@ Reload the host and start a new session; each role then sees only its own tools.
 
 ## Configuration
 
-| Variable | Required | Meaning |
-| --- | --- | --- |
-| `AGENT_BOARD_ROLE` | yes | `developer` or `devops` |
-| `AGENT_BOARD_ORG` | no | default `org` when a tool call omits it |
-| `AGENT_BOARD_PROJECT_NUMBER` | no | default `project_number` when a tool call omits it |
+| Variable                     | Required | Meaning                                            |
+| ---------------------------- | -------- | -------------------------------------------------- |
+| `AGENT_BOARD_ROLE`           | yes      | `developer` or `devops`                            |
+| `AGENT_BOARD_ORG`            | no       | default `org` when a tool call omits it            |
+| `AGENT_BOARD_PROJECT_NUMBER` | no       | default `project_number` when a tool call omits it |
 
 The installer sets these per role. A manual stdio entry looks like:
 

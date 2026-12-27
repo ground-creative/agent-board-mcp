@@ -30,7 +30,6 @@ function parseArgs(argv) {
     role: undefined,
     org: undefined,
     projectNumber: undefined,
-    project: undefined,
     mcpFile: defaultMcpFile,
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -39,7 +38,6 @@ function parseArgs(argv) {
     if (arg === "--role") result.role = next;
     else if (arg === "--org") result.org = next;
     else if (arg === "--project-number") result.projectNumber = next;
-    else if (arg === "--project") result.project = next;
     else if (arg === "--mcp-file") result.mcpFile = resolve(next);
     else if (arg === "--help" || arg === "-h") {
       console.log(
@@ -51,8 +49,12 @@ function parseArgs(argv) {
   }
   if (!["developer", "devops"].includes(result.role))
     fail("--role must be developer or devops");
-  if (result.org !== undefined && !result.org.trim()) fail("--org cannot be empty");
-  if (result.projectNumber !== undefined && !/^[1-9][0-9]*$/.test(result.projectNumber))
+  if (result.org !== undefined && !result.org.trim())
+    fail("--org cannot be empty");
+  if (
+    result.projectNumber !== undefined &&
+    !/^[1-9][0-9]*$/.test(result.projectNumber)
+  )
     fail("--project-number must be a positive integer");
   return result;
 }
@@ -91,7 +93,8 @@ function install(options) {
   const name = `agent-board-${options.role}`;
   const env = { AGENT_BOARD_ROLE: options.role };
   if (options.org) env.AGENT_BOARD_ORG = options.org;
-  if (options.projectNumber) env.AGENT_BOARD_PROJECT_NUMBER = options.projectNumber;
+  if (options.projectNumber)
+    env.AGENT_BOARD_PROJECT_NUMBER = options.projectNumber;
   current.servers[name] = {
     type: "stdio",
     command: "node",
@@ -107,11 +110,11 @@ function install(options) {
   console.log(`installed ${name} into ${options.mcpFile}`);
   console.log(`  role: ${options.role}`);
   if (options.org && options.projectNumber) {
-    console.log(
-      `  default board: ${options.org}/${options.projectNumber}${options.project ? ` — ${options.project}` : " — all projects"}`,
-    );
+    console.log(`  default board: ${options.org}/${options.projectNumber}`);
   } else {
-    console.log("  default board: none — pass org and project_number on each tool call");
+    console.log(
+      "  default board: none — pass org and project_number on each tool call",
+    );
   }
   console.log(`  server: node ${buildEntry}`);
 }
