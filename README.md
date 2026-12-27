@@ -8,21 +8,23 @@ mutations.
 > the authenticated `gh` CLI. Direct `gh` access must be blocked by a
 > `preToolUse` hook or separated by credentials if hard prevention is needed.
 
-## What it enforces
+## What it does
 
-- One configured organisation, project number and `Project` value per process.
-- Card identity by repository plus issue number, not issue number alone.
-- Developer operations only on open cards assigned to the authenticated account.
-- One active Developer card at a time.
-- Developer status transitions only through `Todo`/`Requires followup`/`Waiting`
-  to `In progress`, then `In review` is unavailable to the Developer.
-- Developer handover requires a non-empty report and an open, unmerged pull
-  request whose base is `dev`; the result is `Waiting`.
-- DevOps operations require the exact project scratchpad assigned to the
-  authenticated DevOps account and focused on the selected card.
+- Works against one configured organisation, project number and `Project` value per
+  server process.
+- Identifies a card by repository plus issue number, not issue number alone.
+- Developer operations act only on open cards assigned to the authenticated account.
+- Allows one active Developer card at a time.
+- Developer status moves only between `Todo`/`Requires followup`/`Waiting` and
+  `In progress`; `In review` is not available to the Developer.
+- Developer handover takes a non-empty report and an open, unmerged pull request
+  whose base is `dev`, and leaves the card at `Waiting`.
+- DevOps operations require the project scratchpad, assigned to the authenticated
+  DevOps account and focused on the selected card.
 - Status ownership: `In review`, `Done` and `Production` are DevOps-only.
-- Assignee and issue-state preservation for every write, including read-back.
-- Posted comments and scratchpad entries are read back and verified.
+- Keeps assignees and issue state unchanged on every write, and reads the card
+  back afterwards.
+- Reads back posted comments and scratchpad entries to confirm they were stored.
 
 ## Tools
 
