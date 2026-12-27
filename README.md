@@ -1,193 +1,123 @@
 # Agent Board MCP
 
-A Model Context Protocol server for one GitHub Projects board, used by two agents
-that work on it: a Developer and a DevOps. It exposes the board reads and status
-moves they need as named tools, with the role boundaries enforced by the server.
+A Model Context Protocol server that exposes operations on a GitHub Projects
+board as named tools. It exists so that two agents working the same board do not
+each write their own GraphQL mutations: a **Developer** agent that implements
+changes, and a **DevOps** agent that reviews and ships them. The server enforces
+which role may set which status.
 
-This repository is the tool layer only. The two agents themselves, and the rules
-they follow, live in two other repositories:
+The agents and their instructions are maintained in other repositories:
 
-- [agent-roles](https://github.com/ground-creative/agent-roles) — the installer
-  and catalog of agent roles. A role is a package (`role.json`, `prompt.md`,
-  `plan.md`) that an installer turns into a host agent file.
-- [agent-skills](https://github.com/ground-creative/agent-skills) — a collection
-  of portable skills in the [Agent Skills](https://agentskills.io) format. A role
-  loads one of them as its working instructions.
+- [agent-roles](https://github.com/ground-creative/agent-roles) — the role
+  packages and their installer. Roles:
+  [Developer](https://github.com/ground-creative/agent-roles/blob/main/roles/developer/README.md),
+  [DevOps](https://github.com/ground-creative/agent-roles/blob/main/roles/devops/README.md).
+- [agent-skills](https://github.com/ground-creative/agent-skills) — the skills
+  those roles load. The board-related ones are
+  [`dev-rules`](https://github.com/ground-creative/agent-skills/tree/main/skills/dev-rules)
+  (Developer) and
+  [`devops-rules`](https://github.com/ground-creative/agent-skills/tree/main/skills/devops-rules)
+  (DevOps); each has a `references/board.md` describing the board procedures
+  these tools implement.
 
-The [agent-roles README](https://github.com/ground-creative/agent-roles#readme)
-explains the whole arrangement.
-
-> The MCP server is an interface boundary, not a credential boundary. It uses
-> the authenticated `gh` CLI. Direct `gh` access must be blocked by a
-> `preToolUse` hook or separated by credentials if hard prevention is needed.
-
-## The two roles
-
-Each agent is one role package installed from
-[agent-roles](https://github.com/ground-creative/agent-roles). They form one team
-on one board:
-
-| Role | Who | What they do |
-| --- | --- | --- |
-| **[Developer](https://github.com/ground-creative/agent-roles/blob/main/roles/developer/README.md)** | the agent that writes the code | Implements, tests and documents a repository change. Works a card from `Todo` to `In progress`, asks questions when blocked, hands the change over at `Waiting` with a report and a pull request into `dev`. Never merges and never touches `main`. |
-| **[DevOps](https://github.com/ground-creative/agent-roles/blob/main/roles/devops/README.md)** | the agent that ships and checks the work | Owns the board setup, reviews the pull request, merges it, deploys, verifies on the live site and records the result on the card. Sets `In review`, `Done` and `Production`. |
-
-The Developer role loads the `dev-rules` skill; the DevOps role loads the
-`devops-rules` skill. Each role is its own agent, installed on its own, and run in
-its own session.
-
-## The skills
-
-The two roles load one skill each from
-[agent-skills](https://github.com/ground-creative/agent-skills). Their board work
-is what this server is meant to carry out:
-
-- [`dev-rules`](https://github.com/ground-creative/agent-skills/tree/main/skills/dev-rules)
-  — the Developer's skill. Coding standards, file placement, configuration and
-  secrets, dependencies, and the git workflow (work on `dev`, never `main`, never
-  an unlinked repository issue as a second tracker). Its
-  [board reference](https://github.com/ground-creative/agent-skills/blob/main/skills/dev-rules/references/board.md)
-  is the part that maps onto this server: what the Developer may set, how
-  triage works, how a handover is written.
-- [`devops-rules`](https://github.com/ground-creative/agent-skills/tree/main/skills/devops-rules)
-  — the DevOps skill. Deploy and rollback order, previewing before DNS, the
-  server and proxy layers, review and merge, the standards a change must meet,
-  and running the board. Its
-  [board reference](https://github.com/ground-creative/agent-skills/blob/main/skills/devops-rules/references/board.md)
-  owns the DevOps scratchpad, the review loop and the `In review` → `Done` →
-  `Production` path.
-
-Both board references now tell the agent to call the GitHub API with
-`gh api graphql` directly. This server is the intended replacement for those
-steps; until the skills are switched over and the role files reference it, a
-freshly installed agent does its board work by hand and this server is not
-called.
-
-## The card lifecycle
-
-A card is a GitHub issue on the project board. Its `Status` field says whose turn
-it is:
-
-| Status              | Whose turn                  | Set by                                             |
-| ------------------- | --------------------------- | -------------------------------------------------- |
-| `Todo`              | Developer                   | the card is created that way                       |
-| `In progress`       | Developer                   | `developer_start_card`                             |
-| `Requires followup` | Developer                   | `devops_return_card`                               |
-| `Waiting`           | DevOps                      | `developer_ask_question`, `developer_handoff_card` |
-| `In review`         | DevOps                      | `devops_review_card`                               |
-| `Done`              | nobody — finished, not live | `devops_complete_card`                             |
-| `Production`        | nobody — verified live      | `devops_verify_production`                         |
-| `Paused`            | nobody                      | set outside the server                             |
-
-The Developer never sets `In review`, `Done` or `Production`; DevOps owns those.
-A handover reaches `Waiting` only with a report and an open, unmerged pull request
-whose base is `dev`.
-
-## What it does
-
-- Works against one configured organisation, project number and `Project` value per
-  server process.
-- Identifies a card by repository plus issue number, not issue number alone.
-- Keeps assignees and issue state unchanged on every write, and reads the card back
-  afterwards.
-- Reads back posted comments and scratchpad entries to confirm they were stored.
-- Developer: acts only on open cards assigned to the authenticated account, allows
-  one active card at a time, moves `Todo`/`Requires followup` to `In progress`, and
-  requires an open `dev` pull request for handover.
-- DevOps: operates only through the project scratchpad, assigned to the DevOps
-  account and focused on the selected card.
+> The server is an interface boundary, not a credential boundary. It uses the
+> authenticated `gh` CLI. Hard prevention of direct `gh` board writes requires a
+> `preToolUse` hook or separate credentials.
 
 ## Tools
 
-Every role gets:
+Shared by both roles:
 
-| Tool             | Does                                                        |
-| ---------------- | ----------------------------------------------------------- |
-| `board_whoami`   | authenticated account and configured role                   |
-| `board_triage`   | the cards it is this role's turn on, limited to the project |
-| `board_get_card` | one card by repository and issue number                     |
+| Tool | Returns |
+| --- | --- |
+| `board_whoami` | the authenticated GitHub account and the configured role |
+| `board_triage` | the cards it is this role's turn on, within the configured project |
+| `board_get_card` | one card, addressed by `repository` (`owner/repo`) and issue `number` |
 
-Developer:
+Developer role:
 
-| Tool                     | Does                                                      |
-| ------------------------ | --------------------------------------------------------- |
-| `developer_start_card`   | `Todo` / `Requires followup` → `In progress`              |
-| `developer_ask_question` | posts the question and sets `Waiting`                     |
-| `developer_handoff_card` | posts the report, checks the pull request, sets `Waiting` |
+| Tool | Does |
+| --- | --- |
+| `developer_start_card` | `Todo` / `Requires followup` → `In progress` |
+| `developer_ask_question` | posts a signed question, sets `Waiting` |
+| `developer_handoff_card` | posts the completion report, verifies the pull request, sets `Waiting` |
 
-DevOps:
+DevOps role:
 
-| Tool                       | Does                                               |
-| -------------------------- | -------------------------------------------------- |
-| `devops_read_scratchpad`   | reads the scratchpad and its current focus         |
-| `devops_write_scratchpad`  | appends an entry, optionally focusing a card       |
-| `devops_review_card`       | `Waiting` → `In review`                            |
-| `devops_return_card`       | `In review` → `Requires followup`, with the reason |
-| `devops_complete_card`     | `In review` → `Done`, with the note                |
-| `devops_verify_production` | `Done` → `Production`, with the live evidence      |
+| Tool | Does |
+| --- | --- |
+| `devops_read_scratchpad` | reads the project's DevOps scratchpad and its current focus |
+| `devops_write_scratchpad` | appends a dated entry; `focus_repository` + `focus_number` select the card the next transition will act on |
+| `devops_review_card` | `Waiting` → `In review` |
+| `devops_return_card` | `In review` → `Requires followup`, posts the reason |
+| `devops_complete_card` | `In review` → `Done`, posts the completion note |
+| `devops_verify_production` | `Done` → `Production`, posts the live verification evidence |
 
-The `devops_write_scratchpad` tool writes a dated entry and, when given
-`focus_repository` and `focus_number`, stores a marker in the scratchpad body.
-The following DevOps transition refuses any card other than that focused card.
+A server process runs exactly one role (`AGENT_BOARD_ROLE`) and registers only
+that role's tools plus the shared ones.
+
+## Rules the server enforces
+
+Status ownership:
+
+| Status | Meaning | Set by |
+| --- | --- | --- |
+| `Todo` | ready for the Developer | created that way |
+| `In progress` | Developer is working it | `developer_start_card` |
+| `Waiting` | DevOps's turn — a question or a handover | `developer_ask_question`, `developer_handoff_card` |
+| `In review` | DevOps is reviewing | `devops_review_card` |
+| `Requires followup` | returned to the Developer | `devops_return_card` |
+| `Done` | reviewed and merged, not yet verified live | `devops_complete_card` |
+| `Production` | verified live | `devops_verify_production` |
+| `Paused` | stopped | outside this server |
+
+The Developer tools cannot set `In review`, `Done` or `Production`.
+
+Other checks, applied before every write:
+
+- The card must belong to the configured project, and is identified by
+  repository plus issue number — never issue number alone.
+- Developer operations require an open issue assigned to the authenticated
+  account, and only one Developer card may be `In progress` at a time.
+- A handover requires a non-empty report and an open, unmerged pull request in
+  the card's repository whose base branch is `dev`.
+- DevOps transitions require the project scratchpad, assigned to the DevOps
+  account, whose focus marker names the card being acted on.
+- Assignees and issue state are left unchanged; every write is read back and
+  verified, including that an expected comment was actually stored.
 
 ## Install
 
-Run once from this repository for each role. The installer builds the server if
-needed and adds a role-specific entry to the VS Code user MCP configuration.
+Requires Node 22.12+ and the `gh` CLI already logged in with board access. No
+token is stored in the MCP configuration.
+
+From a checkout of this repository, run once per role:
 
 ```bash
-cd /home/irony/agents/mcp-servers/agent-board
-
 npm run install:mcp -- --role developer \
-  --org Jinda-Outsourcing-Co-Ltd \
-  --project-number 1 \
-  --project "Jinda Website"
+  --org <org> --project-number <number> --project "<Project value>"
 
 npm run install:mcp -- --role devops \
-  --org Jinda-Outsourcing-Co-Ltd \
-  --project-number 1 \
-  --project "Jinda Website"
+  --org <org> --project-number <number> --project "<Project value>"
 ```
 
-This writes two entries, `agent-board-developer` and `agent-board-devops`, to
-`~/.config/Code/User/mcp.json` by default. Use `--mcp-file <path>` to target a
-workspace-specific `.vscode/mcp.json` instead. Re-running the command for a role
-replaces that role's entry and leaves the other role and other MCP servers
-alone.
+The installer builds the server if needed and writes `agent-board-developer` and
+`agent-board-devops` entries into `~/.config/Code/User/mcp.json`. Use
+`--mcp-file <path>` to write a workspace `.vscode/mcp.json` instead. Re-running
+for one role replaces only that role's entry.
 
-Requirements: Node 22.12+, the `gh` CLI logged in with board access, and this
-repository checked out locally. No GitHub token is stored in the MCP config; the
-server invokes the existing `gh` login.
-
-Verify installation with:
-
-```bash
-node -e 'const c=require(process.env.HOME+"/.config/Code/User/mcp.json"); console.log(Object.keys(c.servers).filter(k=>k.startsWith("agent-board-")))'
-```
-
-Expected: `[ 'agent-board-developer', 'agent-board-devops' ]`.
-
-Then start a new VS Code chat, open **Customizations → MCP Servers**, and confirm
-both `agent-board-developer` and `agent-board-devops` are listed. Start the
-Developer role in one chat and the Devops role in another; each only sees its own
-role's tools.
+Reload the host and start a new session; each role then sees only its own tools.
 
 ## Configuration
 
-Run one server process per role. The installer writes these environment
-variables for each role; they are required when starting the server manually.
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `AGENT_BOARD_ROLE` | yes | `developer` or `devops` |
+| `AGENT_BOARD_ORG` | yes | GitHub organisation login |
+| `AGENT_BOARD_PROJECT_NUMBER` | yes | project number from the board URL |
+| `AGENT_BOARD_PROJECT` | yes | the card's `Project` field value, used to scope every operation |
 
-| Variable                     | Required | Meaning                            |
-| ---------------------------- | -------- | ---------------------------------- |
-| `AGENT_BOARD_ROLE`           | yes      | `developer` or `devops`            |
-| `AGENT_BOARD_ORG`            | yes      | GitHub organisation login          |
-| `AGENT_BOARD_PROJECT_NUMBER` | yes      | Project number from the board URL  |
-| `AGENT_BOARD_PROJECT`        | yes      | The project item's `Project` value |
-
-Authentication comes from the existing `gh` login (`gh auth status`); the server
-does not read or store a separate token.
-
-The installed VS Code user configuration has this shape:
+The installer sets these per role. A manual stdio entry looks like:
 
 ```json
 {
@@ -195,12 +125,12 @@ The installed VS Code user configuration has this shape:
     "agent-board-developer": {
       "type": "stdio",
       "command": "node",
-      "args": ["/home/irony/agents/mcp-servers/agent-board/build/index.js"],
+      "args": ["<checkout>/build/index.js"],
       "env": {
         "AGENT_BOARD_ROLE": "developer",
-        "AGENT_BOARD_ORG": "Jinda-Outsourcing-Co-Ltd",
-        "AGENT_BOARD_PROJECT_NUMBER": "1",
-        "AGENT_BOARD_PROJECT": "Jinda Website"
+        "AGENT_BOARD_ORG": "<org>",
+        "AGENT_BOARD_PROJECT_NUMBER": "<number>",
+        "AGENT_BOARD_PROJECT": "<Project value>"
       }
     }
   }
@@ -215,9 +145,11 @@ npm run check
 npm run build
 ```
 
-`npm install` without `--legacy-peer-deps` hit an npm Arborist peer-resolution
-crash with the currently selected packages on this machine. The lockfile is
-committed; the tests use in-memory gateways and never modify a live board.
+`--legacy-peer-deps` works around an npm Arborist peer-resolution crash with the
+selected packages. The lockfile is committed. Tests use in-memory gateways and an
+in-memory MCP transport; they never touch a live board.
 
-Do not put credentials in the package; the server relies on the host's `gh`
-authentication.
+Current integration state: the two skills' board references still instruct agents
+to call `gh api graphql` directly, and the role packages do not reference this
+server yet. Pointing the skills at these tools and declaring the server in the
+role packages is the remaining work.
