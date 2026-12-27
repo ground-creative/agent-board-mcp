@@ -1,13 +1,52 @@
 # Agent Board MCP
 
-A Model Context Protocol server that exposes operations on a GitHub Projects
-board as named tools. It exists so that two agents working the same board do not
-each write their own GraphQL mutations: a **Developer** agent that implements
-changes, and a **DevOps** agent that reviews and ships them. Beyond the role
-check on every tool, it validates each operation's preconditions (card belongs to
-the project, assignee, one active Developer card, open PR targeting `dev`,
-scratchpad focus), posts the required comment or report, and reads every write
-back to verify it landed.
+An MCP server for a GitHub Projects board. It replaces the hand-written
+`gh api graphql` calls in the Developer and DevOps agents' skills with named
+tools, so the board rules are enforced by the server instead of only by
+instructions.
+
+Two roles use it: **Developer** (implements changes) and **DevOps** (reviews and
+ships). Each role runs its own server process with `AGENT_BOARD_ROLE` set.
+
+## Features
+
+- **One role per server process.** A Developer server exposes only the shared
+  tools and the Developer tools; a DevOps server exposes only the shared tools
+  and the DevOps tools. A tool belonging to the other role is not registered, and
+  calling one through a mismatched service returns an error.
+- **Scoped to one board and one project.** `AGENT_BOARD_ORG`,
+  `AGENT_BOARD_PROJECT_NUMBER` and `AGENT_BOARD_PROJECT` fix the board and the
+  `Project` field value. Cards from another project are refused.
+- **Cards are addressed by `owner/repo` plus issue number**, not by issue number
+  alone, so two repositories cannot collide.
+- **Status moves are role-checked.** Only DevOps tools can set `In review`,
+  `Done` or `Production`; the Developer tools cannot. Each tool also checks the
+  card's current status before moving it (for example `devops_review_card`
+  accepts only `Waiting`).
+- **Developer preconditions.** The card must be an open issue assigned to the
+  authenticated account, and only one Developer card may be `In progress` at a
+  time.
+- **Handover proof.** `developer_handoff_card` requires a non-empty report and an
+  open, unmerged pull request in the card's repository with base branch `dev`. A
+  PR targeting `main` is rejected.
+- **DevOps scratchpad.** DevOps transitions require the project's
+  `[devops scratchpad] <project>` draft, assigned to the DevOps account, with its
+  focus marker set to the card being acted on. `devops_write_scratchpad` appends
+  a dated entry and sets that focus.
+- **Signed audit comments.** Every status move also posts a comment on the
+  card's issue (question, report, return reason, completion note or live
+  evidence), signed with the role and the GitHub login.
+- **Read-back verification.** After every write the server re-fetches the card
+  and fails the call if the status, assignees or issue state changed
+  unexpectedly, or if the expected comment is not present.
+- **Authentication is the host's `gh` login.** No token is stored in the MCP
+  configuration.
+
+> The server is an interface boundary, not a credential boundary. It uses the
+> authenticated `gh` CLI. Hard prevention of direct `gh` board writes requires a
+> `preToolUse` hook or separate credentials. It operates on the board only; it
+> never pushes, branches or merges. Git-side rules (never `main`) belong to the
+> skills and to repository branch protection.
 
 The agents and their instructions are maintained in other repositories:
 
@@ -22,10 +61,6 @@ The agents and their instructions are maintained in other repositories:
   [`devops-rules`](https://github.com/ground-creative/agent-skills/tree/main/skills/devops-rules)
   (DevOps); each has a `references/board.md` describing the board procedures
   these tools implement.
-
-> The server is an interface boundary, not a credential boundary. It uses the
-> authenticated `gh` CLI. Hard prevention of direct `gh` board writes requires a
-> `preToolUse` hook or separate credentials.
 
 ## Tools
 
@@ -59,9 +94,7 @@ DevOps role:
 A server process runs exactly one role (`AGENT_BOARD_ROLE`) and registers only
 that role's tools plus the shared ones.
 
-## Rules the server enforces
-
-Status ownership:
+## Status flow
 
 | Status | Meaning | Set by |
 | --- | --- | --- |
@@ -73,24 +106,6 @@ Status ownership:
 | `Done` | reviewed and merged, not yet verified live | `devops_complete_card` |
 | `Production` | verified live | `devops_verify_production` |
 | `Paused` | stopped | outside this server |
-
-The Developer tools cannot set `In review`, `Done` or `Production`.
-
-Other checks, applied before every write:
-
-- The card must belong to the configured project, and is identified by
-  repository plus issue number — never issue number alone.
-- Developer operations require an open issue assigned to the authenticated
-  account, and only one Developer card may be `In progress` at a time.
-- A handover requires a non-empty report and an open, unmerged pull request in
-  the card's repository whose base branch is `dev` — a PR targeting `main` is
-  rejected here. Keeping `main` protected from direct pushes is a repository
-  branch rule (and the skills' rule "never work on `main`"), not something a
-  board server can see.
-- DevOps transitions require the project scratchpad, assigned to the DevOps
-  account, whose focus marker names the card being acted on.
-- Assignees and issue state are left unchanged; every write is read back and
-  verified, including that an expected comment was actually stored.
 
 ## Install
 
