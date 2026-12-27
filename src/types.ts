@@ -83,6 +83,7 @@ export interface BoardGateway {
   listProjectItems(board: BoardTarget): Promise<BoardItem[]>;
   getItem(board: BoardTarget, ref: CardRef): Promise<BoardItem | undefined>;
   updateStatus(board: BoardTarget, item: BoardItem, status: Status): Promise<void>;
+  closeIssue(item: BoardItem, reason: "completed" | "not planned"): Promise<void>;
   addComment(item: BoardItem, body: string): Promise<void>;
   updateDraftBody(item: BoardItem, body: string): Promise<void>;
   getPullRequest(url: string): Promise<PullRequest>;

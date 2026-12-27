@@ -84,6 +84,13 @@ mutation($subjectId: ID!, $body: String!) {
   }
 }`;
 
+const CLOSE_ISSUE_MUTATION = `
+mutation($issueId: ID!, $stateReason: IssueClosedStateReason) {
+  closeIssue(input: { issueId: $issueId, stateReason: $stateReason }) {
+    issue { id state stateReason }
+  }
+}`;
+
 const DRAFT_BODY_MUTATION = `
 mutation($draftId: ID!, $body: String!) {
   updateProjectV2DraftIssue(input: { draftIssueId: $draftId, body: $body }) {
@@ -369,6 +376,15 @@ export class GhBoardGateway implements BoardGateway {
     await this.runGraphQl(COMMENT_MUTATION, {
       subjectId: item.contentId,
       body,
+    });
+  }
+
+  async closeIssue(item: BoardItem, reason: "completed" | "not planned"): Promise<void> {
+    if (item.type !== "ISSUE" || !item.contentId) throw new Error("only an issue-backed card can be closed");
+    const stateReason = reason === "completed" ? "COMPLETED" : "NOT_PLANNED";
+    await this.runGraphQl(CLOSE_ISSUE_MUTATION, {
+      issueId: item.contentId,
+      stateReason,
     });
   }
 

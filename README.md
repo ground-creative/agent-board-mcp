@@ -34,6 +34,11 @@ ships). Each role runs its own server process with `AGENT_BOARD_ROLE` set.
 - **Handover proof.** `developer_handoff_card` requires a non-empty report and an
   open, unmerged pull request in the card's repository with base branch `dev`. A
   PR targeting `main` is rejected.
+- **Completion closes the issue.** `devops_complete_card` and
+  `devops_verify_production` close the backing issue as completed as part of the
+  transition: the server closes the issue first, then sets the status, so GitHub's
+  built-in "item closed" workflow (which would set `Done`) cannot clobber a
+  `Production` status. Re-verifying an already-closed card is allowed.
 - **DevOps scratchpad.** DevOps transitions require the card's project to have a
   `[devops scratchpad] <project>` draft assigned to the DevOps account.
   `devops_write_scratchpad` replaces the draft's complete body with the supplied

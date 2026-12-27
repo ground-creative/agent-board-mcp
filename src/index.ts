@@ -209,7 +209,7 @@ function registerTool(server: McpServer, role: Role, service: BoardService): voi
     {
       title: "Complete a card",
       description:
-        "Require the project scratchpad, post the completion note and move an In review card to Done. Production still needs separate verification.",
+        "Require the project scratchpad, post the completion note, close the backing issue as completed and move an In review card to Done. Production still needs separate verification.",
       inputSchema: cardInput.extend({ note: z.string().min(1) }),
     },
     async ({ repository, number, note, ...args }: z.infer<typeof cardInput> & { note: string }) =>
@@ -221,7 +221,7 @@ function registerTool(server: McpServer, role: Role, service: BoardService): voi
     {
       title: "Verify production",
       description:
-        "Require the project scratchpad, post live verification evidence and move a Done card to Production.",
+        "Require the project scratchpad, post live verification evidence and move a Done card to Production, closing the backing issue as completed. Works on an already-closed card too, for re-verification.",
       inputSchema: cardInput.extend({ evidence: z.string().min(1) }),
     },
     async ({ repository, number, evidence, ...args }: z.infer<typeof cardInput> & { evidence: string }) =>

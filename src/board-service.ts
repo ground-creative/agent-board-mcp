@@ -162,10 +162,10 @@ export class BoardService implements BoardService {
     return item;
   }
 
-  private async devopsItem(selector: CallContext, repository: string, number: number): Promise<BoardItem> {
+  private async devopsItem(selector: CallContext, repository: string, number: number, allowClosed = false): Promise<BoardItem> {
     const item = await this.itemFor(selector, repositoryRef(repository, number));
     if (item.type !== "ISSUE") throw new PolicyError("DevOps operations require an issue-backed card");
-    if (item.state !== "OPEN") throw new PolicyError("card issue is not open");
+    if (!allowClosed && item.state !== "OPEN") throw new PolicyError("card issue is not open");
     return item;
   }
 
@@ -295,13 +295,41 @@ export class BoardService implements BoardService {
     return after;
   }
 
-  private async devopsTransitionItem(selector: CallContext, repository: string, number: number): Promise<BoardItem> {
+  private async devopsTransitionItem(selector: CallContext, repository: string, number: number, allowClosed = false): Promise<BoardItem> {
     this.assertDevops(selector);
-    const item = await this.devopsItem(selector, repository, number);
+    const item = await this.devopsItem(selector, repository, number, allowClosed);
+    if (!allowClosed && item.state !== "OPEN") throw new PolicyError("card issue is not open");
     if (item.status === null) throw new PolicyError("card status is empty");
     if (!item.project) throw new PolicyError("card has no Project value");
     await this.requireScratchpad(selector, item.project);
     return item;
+  }
+
+  /**
+   * A card reaching Done or Production is complete, so its backing issue closes as
+   * completed. Close first, then set the status: GitHub's built-in "item closed"
+   * workflow sets the card to Done on close, which would otherwise overwrite a
+   * Production status. Set the status after the close so it survives.
+   */
+  private async completeCard(
+    selector: CallContext,
+    item: BoardItem,
+    status: "Done" | "Production",
+  ): Promise<BoardItem> {
+    const before = [...item.assignees];
+    if (item.state === "OPEN") await this.gateway.closeIssue(item, "completed");
+    await this.gateway.updateStatus(this.board(selector), item, status);
+    const after = await this.itemFor(selector, repositoryRef(item.repository ?? "", item.number ?? 0));
+    if (after.status !== status) {
+      throw new PolicyError(`write verification failed: expected status ${status}, read ${after.status ?? "empty"}`);
+    }
+    if (after.state !== "CLOSED") {
+      throw new PolicyError("write verification failed: issue was not closed");
+    }
+    if (!sameMembers(after.assignees, before)) {
+      throw new PolicyError("write verification failed: assignee changed");
+    }
+    return after;
   }
 
   async devopsReviewCard(selector: CallContext, repository: string, number: number): Promise<BoardItem> {
@@ -341,27 +369,21 @@ export class BoardService implements BoardService {
     const text = note.trim();
     if (!text) throw new PolicyError("completion note is required");
     const viewer = await this.gateway.viewer();
-    const before = [...item.assignees];
-    const beforeState = item.state;
     await this.gateway.addComment(item, `${text}\n\n— devops (AI agent) · ${viewer.login}`);
-    await this.gateway.updateStatus(this.board(selector), item, "Done");
-    return this.readBack(selector, item, "Done", before, beforeState, text);
+    return this.completeCard(selector, item, "Done");
   }
 
   async devopsVerifyProduction(selector: CallContext, repository: string, number: number, evidence: string): Promise<BoardItem> {
     const ref = repositoryRef(repository, number);
-    const item = await this.devopsTransitionItem(selector, ref.repository, ref.number);
+    const item = await this.devopsTransitionItem(selector, ref.repository, ref.number, true);
     if (item.status !== "Done") {
       throw new PolicyError(`card must be Done before production verification, got ${item.status}`);
     }
     const text = evidence.trim();
     if (!text) throw new PolicyError("production evidence is required");
     const viewer = await this.gateway.viewer();
-    const before = [...item.assignees];
-    const beforeState = item.state;
     await this.gateway.addComment(item, `${text}\n\n— devops (AI agent) · ${viewer.login}`);
-    await this.gateway.updateStatus(this.board(selector), item, "Production");
-    return this.readBack(selector, item, "Production", before, beforeState, text);
+    return this.completeCard(selector, item, "Production");
   }
 }
 

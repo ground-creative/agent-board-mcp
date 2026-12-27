@@ -20,6 +20,7 @@ class FakeGateway implements BoardGateway {
   comments: Array<{ itemId: string; body: string }> = [];
   draftBodies: Array<{ itemId: string; body: string }> = [];
   boards: BoardTarget[] = [];
+  closedIssues: Array<{ itemId: string; reason: "completed" | "not planned" }> = [];
 
   constructor(
     private readonly current: Viewer,
@@ -56,6 +57,13 @@ class FakeGateway implements BoardGateway {
     if (!found) throw new Error("fake item missing");
     found.comments.push({ author: this.current.login, body, createdAt: "2026-12-26T12:00:00Z" });
     this.comments.push({ itemId: found.itemId, body });
+  }
+
+  async closeIssue(item: BoardItem, reason: "completed" | "not planned"): Promise<void> {
+    const found = this.items.find((candidate) => candidate.itemId === item.itemId);
+    if (!found) throw new Error("fake item missing");
+    found.state = "CLOSED";
+    this.closedIssues.push({ itemId: found.itemId, reason });
   }
 
   async updateDraftBody(item: BoardItem, body: string): Promise<void> {
@@ -316,13 +324,32 @@ describe("DevOps policy", () => {
     expect(gateway.statusWrites).toEqual([{ itemId: "item-4", status: "Requires followup" }]);
   });
 
-  it("completes an In review card to Done and production requires Done first", async () => {
-    const { board: svc } = service("devops", [card({ status: "In review" }), scratchpad()]);
+  it("completes an In review card to Done and closes the issue, then verifies Production on the closed card", async () => {
+    const { gateway, board: svc } = service("devops", [card({ status: "In review" }), scratchpad()]);
 
     const done = await svc.devopsCompleteCard(opsCtx, repo, 4, "Accepted.");
     expect(done.status).toBe("Done");
+    expect(done.state).toBe("CLOSED");
+    expect(gateway.closedIssues).toEqual([{ itemId: "item-4", reason: "completed" }]);
+
     const production = await svc.devopsVerifyProduction(opsCtx, repo, 4, "Live smoke test passed.");
     expect(production.status).toBe("Production");
+    expect(production.state).toBe("CLOSED");
+    // Already closed: no second close.
+    expect(gateway.closedIssues).toHaveLength(1);
+  });
+
+  it("closes the issue before setting the status so the item-closed workflow cannot clobber Production", async () => {
+    const { gateway, board: svc } = service("devops", [card({ status: "Done" }), scratchpad()]);
+    const order: string[] = [];
+    const originalClose = gateway.closeIssue.bind(gateway);
+    const originalStatus = gateway.updateStatus.bind(gateway);
+    gateway.closeIssue = async (item, reason) => { order.push("close"); await originalClose(item, reason); };
+    gateway.updateStatus = async (b, item, status) => { order.push("status"); await originalStatus(b, item, status); };
+
+    await svc.devopsVerifyProduction(opsCtx, repo, 4, "Verified live.");
+
+    expect(order).toEqual(["close", "status"]);
   });
 
   it("refuses production verification before a card is Done", async () => {

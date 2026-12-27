@@ -49,6 +49,10 @@ class MinimalGateway implements BoardGateway {
     this.item.comments.push({ author: developer.login, body, createdAt: "2026-12-26T12:00:00Z" });
   }
 
+  async closeIssue(): Promise<void> {
+    throw new Error("not used");
+  }
+
   async updateDraftBody(): Promise<void> {
     throw new Error("not used");
   }
