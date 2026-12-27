@@ -40,11 +40,13 @@ ships). Each role runs its own server process with `AGENT_BOARD_ROLE` set.
   built-in "item closed" workflow (which would set `Done`) cannot clobber a
   `Production` status. Re-verifying an already-closed card is allowed.
 - **DevOps scratchpad.** DevOps transitions require the card's project to have a
-  `[devops scratchpad] <project>` draft assigned to the DevOps account.
-  `devops_write_scratchpad` replaces the draft's complete body with the supplied
-  working-set document and reads it back. It does not append log entries or
-  inject hidden focus markers; the body follows the skill's scratchpad
-  procedure.
+  `[devops scratchpad] <project>` draft assigned to the DevOps account, that has
+  been read with `devops_read_scratchpad` in this session, and whose `## Checklist`
+  lists exactly the open cards of that project. An out-of-date checklist is
+  refused until the body is rebuilt from the board and written with
+  `devops_write_scratchpad`. The procedure is the skill's
+  `references/scratchpad.md`; the server does not append entries or inject
+  markers.
 - **Signed audit comments.** Every status move also posts a comment on the
   card's issue (question, report, return reason, completion note or live
   evidence), signed with the role and the GitHub login.

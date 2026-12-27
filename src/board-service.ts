@@ -65,10 +65,18 @@ export interface BoardService {
 }
 
 export class BoardService implements BoardService {
+  /** Scratchpad body last handed to this session, keyed by board + project. */
+  private readonly scratchpadReads = new Map<string, string>();
+
   constructor(
     private readonly gateway: BoardGateway,
     private readonly cfg: BoardConfig,
   ) {}
+
+  private readKey(selector: BoardSelector, project: string): string {
+    const board = this.board(selector);
+    return `${board.org}/${board.projectNumber}/${project}`;
+  }
 
   config(): BoardConfig {
     return this.cfg;
@@ -266,34 +274,101 @@ export class BoardService implements BoardService {
     return `[devops scratchpad] ${project}`;
   }
 
-  private async scratchpadItem(selector: CallContext, project: string): Promise<BoardItem | undefined> {
+  private scratchpadIn(items: BoardItem[], project: string): BoardItem | undefined {
     if (!project) throw new PolicyError("project is required to find the DevOps scratchpad");
-    const items = await this.gateway.listProjectItems(this.board(selector));
     const title = this.scratchpadTitle(project);
     const matches = items.filter(
-      (item) =>
-        item.type === "DRAFT_ISSUE" &&
-        item.title === title &&
-        this.inScope(item, { ...selector, project: "all" }),
+      (item) => item.type === "DRAFT_ISSUE" && item.title === title && item.project === project,
     );
     if (matches.length > 1) throw new PolicyError(`more than one DevOps scratchpad exists for ${project}`);
     return matches[0];
   }
 
-  async devopsReadScratchpad(selector: CallContext, project: string): Promise<BoardItem | null> {
-    this.assertDevops(selector);
-    return (await this.scratchpadItem(selector, project)) ?? null;
+  private async scratchpadItem(selector: CallContext, project: string): Promise<BoardItem | undefined> {
+    const items = await this.gateway.listProjectItems(this.board(selector));
+    return this.scratchpadIn(items, project);
   }
 
-  private async requireScratchpad(selector: CallContext, project: string): Promise<BoardItem> {
+  async devopsReadScratchpad(selector: CallContext, project: string): Promise<BoardItem | null> {
+    this.assertDevops(selector);
     const scratchpad = await this.scratchpadItem(selector, project);
+    if (scratchpad) this.scratchpadReads.set(this.readKey(selector, project), scratchpad.body);
+    return scratchpad ?? null;
+  }
+
+  private async requireScratchpad(selector: CallContext, project: string, items?: BoardItem[]): Promise<BoardItem> {
+    const list = items ?? (await this.gateway.listProjectItems(this.board(selector)));
+    const scratchpad = this.scratchpadIn(list, project);
     if (!scratchpad) {
-      throw new PolicyError(`DevOps scratchpad ${this.scratchpadTitle(project)} is required`);
+      throw new PolicyError(
+        `no scratchpad ${this.scratchpadTitle(project)} on this board — create it (devops-rules references/scratchpad.md)`,
+      );
     }
-    if (!scratchpad.assignees.includes((await this.gateway.viewer()).login)) {
-      throw new PolicyError("DevOps scratchpad is not assigned to the authenticated DevOps account");
+    const login = (await this.gateway.viewer()).login;
+    if (!scratchpad.assignees.includes(login)) {
+      throw new PolicyError(`scratchpad ${this.scratchpadTitle(project)} is not assigned to ${login}`);
     }
     return scratchpad;
+  }
+
+  /** Card numbers written as `### Card #<n>` subsections inside `## Checklist`. */
+  private checklistCards(body: string): Set<number> {
+    const numbers = new Set<number>();
+    const lines = body.split(/\r?\n/);
+    let inChecklist = false;
+    let sawChecklist = false;
+    for (const line of lines) {
+      if (/^##\s+/.test(line)) {
+        inChecklist = /^##\s+checklist\s*$/i.test(line);
+        if (inChecklist) sawChecklist = true;
+        continue;
+      }
+      if (!inChecklist) continue;
+      const match = /^###\s+Card\s+#(\d+)\b/i.exec(line);
+      if (match) numbers.add(Number(match[1]));
+    }
+    if (!sawChecklist) {
+      throw new PolicyError(
+        "scratchpad body has no `## Checklist` section — shape: devops-rules references/scratchpad.md",
+      );
+    }
+    return numbers;
+  }
+
+  private assertChecklistMatchesBoard(
+    scratchpad: BoardItem,
+    project: string,
+    items: BoardItem[],
+    actingCard?: number,
+  ): void {
+    const listed = this.checklistCards(scratchpad.body);
+    const open = items
+      .filter((item) => item.type === "ISSUE" && item.state === "OPEN" && item.project === project && item.number !== undefined)
+      .map((item) => item.number as number);
+    const missing = open.filter((number) => !listed.has(number));
+    // The card being moved may still be listed after it closed by this role's own completion.
+    const stale = [...listed].filter((number) => !open.includes(number) && number !== actingCard);
+    if (missing.length === 0 && stale.length === 0) return;
+    const parts: string[] = [];
+    if (missing.length) parts.push(`not listed: card ${missing.join(", ")}`);
+    if (stale.length) parts.push(`listed but not open in ${project}: card ${stale.join(", ")}`);
+    throw new PolicyError(
+      `scratchpad checklist is out of date for ${project}: ${parts.join("; ")} — rebuild it from the board with devops_write_scratchpad (devops-rules references/scratchpad.md)`,
+    );
+  }
+
+  private assertScratchpadWasRead(selector: BoardSelector, project: string, scratchpad: BoardItem): void {
+    const read = this.scratchpadReads.get(this.readKey(selector, project));
+    if (read === undefined) {
+      throw new PolicyError(
+        `read the scratchpad for ${project} with devops_read_scratchpad before changing a card`,
+      );
+    }
+    if (read !== scratchpad.body) {
+      throw new PolicyError(
+        `scratchpad for ${project} changed since it was last read — call devops_read_scratchpad again`,
+      );
+    }
   }
 
   async devopsWriteScratchpad(selector: CallContext, project: string, body: string): Promise<BoardItem> {
@@ -310,6 +385,7 @@ export class BoardService implements BoardService {
     if (after.body !== text) {
       throw new PolicyError("write verification failed: scratchpad body was not stored");
     }
+    this.scratchpadReads.set(this.readKey(selector, project), after.body);
     return after;
   }
 
@@ -319,7 +395,10 @@ export class BoardService implements BoardService {
     if (!allowClosed && item.state !== "OPEN") throw new PolicyError("card issue is not open");
     if (item.status === null) throw new PolicyError("card status is empty");
     if (!item.project) throw new PolicyError("card has no Project value");
-    await this.requireScratchpad(selector, item.project);
+    const items = await this.gateway.listProjectItems(this.board(selector));
+    const scratchpad = await this.requireScratchpad(selector, item.project, items);
+    this.assertScratchpadWasRead(selector, item.project, scratchpad);
+    this.assertChecklistMatchesBoard(scratchpad, item.project, items, number);
     return item;
   }
 

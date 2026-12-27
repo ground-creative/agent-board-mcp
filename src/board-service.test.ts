@@ -181,7 +181,7 @@ function scratchpad(overrides: Partial<BoardItem> = {}): BoardItem {
     contentId: "draft-content",
     type: "DRAFT_ISSUE",
     title: `[devops scratchpad] ${project}`,
-    body: "- [ ] Card #4",
+    body: "## Checklist\n\n### Card #4\n\n- [ ] what is still owed",
     status: "In progress",
     project,
     assignees: [devops.login],
@@ -189,6 +189,10 @@ function scratchpad(overrides: Partial<BoardItem> = {}): BoardItem {
     comments: [],
     ...overrides,
   };
+}
+
+async function readPad(svc: BoardService): Promise<void> {
+  await svc.devopsReadScratchpad(opsAll, project);
 }
 
 function service(role: "developer" | "devops", items: BoardItem[], viewer = role === "developer" ? developer : devops) {
@@ -363,7 +367,7 @@ describe("DevOps policy", () => {
 
   it("writes the complete scratchpad body and reads it back", async () => {
     const { gateway, board: svc } = service("devops", [card({ status: "Waiting" }), scratchpad()]);
-    const body = "## Current\n\n- Card #4 at Waiting\n\n## Next\n\n- Review card #4";
+    const body = "## Checklist\n\n### Card #4\n\n- [ ] review it";
 
     const written = await svc.devopsWriteScratchpad(opsAll, project, body);
     expect(written.body).toBe(body);
@@ -376,6 +380,7 @@ describe("DevOps policy", () => {
 
   it("returns an In review card to the Developer with Requires followup", async () => {
     const { gateway, board: svc } = service("devops", [card({ status: "In review" }), scratchpad()]);
+    await readPad(svc);
 
     const result = await svc.devopsReturnCard(opsCtx, repo, 4, "Fix the missing test.");
 
@@ -386,6 +391,7 @@ describe("DevOps policy", () => {
 
   it("completes an In review card to Done and closes the issue, then verifies Production on the closed card", async () => {
     const { gateway, board: svc } = service("devops", [card({ status: "In review" }), scratchpad()]);
+    await readPad(svc);
 
     const done = await svc.devopsCompleteCard(opsCtx, repo, 4, "Accepted.");
     expect(done.status).toBe("Done");
@@ -401,6 +407,7 @@ describe("DevOps policy", () => {
 
   it("closes the issue before setting the status so the item-closed workflow cannot clobber Production", async () => {
     const { gateway, board: svc } = service("devops", [card({ status: "Done" }), scratchpad()]);
+    await readPad(svc);
     const order: string[] = [];
     const originalClose = gateway.closeIssue.bind(gateway);
     const originalStatus = gateway.updateStatus.bind(gateway);
@@ -414,11 +421,49 @@ describe("DevOps policy", () => {
 
   it("refuses production verification before a card is Done", async () => {
     const { gateway, board: svc } = service("devops", [card({ status: "In review" }), scratchpad()]);
+    await readPad(svc);
 
     await expect(svc.devopsVerifyProduction(opsCtx, repo, 4, "Live smoke test passed.")).rejects.toThrow(
       /must be Done/,
     );
     expect(gateway.statusWrites).toEqual([]);
+  });
+
+  it("refuses a DevOps transition until the scratchpad has been read for that project", async () => {
+    const { board: svc } = service("devops", [card({ status: "Waiting" }), scratchpad()]);
+
+    await expect(svc.devopsReviewCard(opsCtx, repo, 4)).rejects.toThrow(/read the scratchpad for/);
+  });
+
+  it("refuses a transition when the scratchpad is stale about the board's open cards", async () => {
+    const { board: svc } = service("devops", [
+      card({ status: "Waiting" }),
+      card({ itemId: "item-5", contentId: "content-5", number: 5, status: "Waiting", title: "Another open card" }),
+      scratchpad(),
+    ]);
+    await readPad(svc);
+
+    await expect(svc.devopsReviewCard(opsCtx, repo, 4)).rejects.toThrow(/card 5/);
+  });
+
+  it("refuses a transition when the scratchpad lists a card the board no longer has open", async () => {
+    const { board: svc } = service("devops", [
+      card({ status: "Waiting" }),
+      card({ itemId: "item-5", contentId: "content-5", number: 5, status: "Waiting", state: "CLOSED" }),
+      scratchpad({ body: "## Checklist\n\n### Card #4\n\n- [ ] owed\n\n### Card #5\n\n- [ ] owed" }),
+    ]);
+    await readPad(svc);
+
+    await expect(svc.devopsReviewCard(opsCtx, repo, 4)).rejects.toThrow(/not open in/);
+  });
+
+  it("refuses a transition when the scratchpad changed after it was read", async () => {
+    const { gateway, board: svc } = service("devops", [card({ status: "Waiting" }), scratchpad()]);
+    await readPad(svc);
+    const pad = gateway.items.find((item) => item.itemId === "draft-scratchpad")!;
+    pad.body = "## Checklist\n\n### Card #4\n\n- [x] changed by someone else";
+
+    await expect(svc.devopsReviewCard(opsCtx, repo, 4)).rejects.toThrow(/changed since it was last read/);
   });
 
   it("refuses a Developer toggling a DevOps transition through the service", async () => {
