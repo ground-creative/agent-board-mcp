@@ -14,8 +14,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BoardConfig {
     throw new Error("AGENT_BOARD_PROJECT_NUMBER must be a positive integer");
   }
   const projectName = env.AGENT_BOARD_PROJECT?.trim();
-  if (!projectName) {
-    throw new Error("AGENT_BOARD_PROJECT is required");
-  }
-  return { role: role as Role, org, projectNumber, projectName };
+  return {
+    role: role as Role,
+    org,
+    projectNumber,
+    ...(projectName ? { projectName } : {}),
+  };
 }

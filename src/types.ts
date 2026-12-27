@@ -14,7 +14,7 @@ export interface BoardConfig {
   role: Role;
   org: string;
   projectNumber: number;
-  projectName: string;
+  projectName?: string;
 }
 
 export interface CardRef {

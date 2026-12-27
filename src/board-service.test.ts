@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { BoardService, PolicyError } from "./board-service.js";
-import { readFocusMarker } from "./focus.js";
 import type {
   BoardConfig,
   BoardGateway,
@@ -192,9 +191,21 @@ describe("Developer policy", () => {
   it("refuses a card outside the configured project and a Developer calling DevOps tools", async () => {
     const { gateway, board } = service("developer", [card({ project: "Other Project" })]);
 
-    await expect(board.developerStartCard(repo, 4)).rejects.toThrow(/outside project Jinda Website/);
+    await expect(board.developerStartCard(repo, 4)).rejects.toThrow(/outside Jinda Website/);
     await expect(board.devopsCompleteCard(repo, 4, "done")).rejects.toThrow(/only to the DevOps role/);
     expect(gateway.statusWrites).toEqual([]);
+  });
+
+  it("works across projects when no Project scope is configured", async () => {
+    const gateway = new FakeGateway(developer, [card({ project: "Other Project" })]);
+    const board = new BoardService(gateway, {
+      role: "developer",
+      org: "Jinda-Outsourcing-Co-Ltd",
+      projectNumber: 1,
+    });
+
+    const result = await board.developerStartCard(repo, 4);
+    expect(result.status).toBe("In progress");
   });
 
   it("asks a question and returns the card to Waiting", async () => {
@@ -226,18 +237,14 @@ describe("DevOps policy", () => {
     expect(gateway.statusWrites).toEqual([]);
   });
 
-  it("requires scratchpad focus on the selected card", async () => {
+  it("writes the complete scratchpad body and reads it back", async () => {
     const { gateway, board } = service("devops", [card({ status: "Waiting" }), scratchpad()]);
+    const body = "## Current\n\n- Card #4 at Waiting\n\n## Next\n\n- Review card #4";
 
-    await expect(board.devopsReviewCard(repo, 4)).rejects.toThrow(/must focus/);
-    expect(gateway.statusWrites).toEqual([]);
-  });
+    const written = await board.devopsWriteScratchpad(body);
+    expect(written.body).toBe(body);
+    expect(gateway.draftBodies).toEqual([{ itemId: "draft-scratchpad", body }]);
 
-  it("writes focus to scratchpad and then reviews a Waiting card", async () => {
-    const { gateway, board } = service("devops", [card({ status: "Waiting" }), scratchpad()]);
-
-    const written = await board.devopsWriteScratchpad("Focusing card #4", { repository: repo, number: 4 });
-    expect(readFocusMarker(written.body)).toMatchObject({ repository: repo, number: 4 });
     const reviewed = await board.devopsReviewCard(repo, 4);
     expect(reviewed.status).toBe("In review");
     expect(gateway.statusWrites).toEqual([{ itemId: "item-4", status: "In review" }]);
@@ -245,7 +252,6 @@ describe("DevOps policy", () => {
 
   it("returns an In review card to the Developer with Requires followup", async () => {
     const { gateway, board } = service("devops", [card({ status: "In review" }), scratchpad()]);
-    await board.devopsWriteScratchpad("Reviewing card #4", { repository: repo, number: 4 });
 
     const result = await board.devopsReturnCard(repo, 4, "Fix the missing test.");
 
@@ -256,18 +262,15 @@ describe("DevOps policy", () => {
 
   it("completes an In review card to Done and production requires Done first", async () => {
     const { gateway, board } = service("devops", [card({ status: "In review" }), scratchpad()]);
-    await board.devopsWriteScratchpad("Reviewing card #4", { repository: repo, number: 4 });
 
     const done = await board.devopsCompleteCard(repo, 4, "Accepted.");
     expect(done.status).toBe("Done");
-    await board.devopsWriteScratchpad("Verifying production", { repository: repo, number: 4 });
     const production = await board.devopsVerifyProduction(repo, 4, "Live smoke test passed.");
     expect(production.status).toBe("Production");
   });
 
   it("refuses production verification before a card is Done", async () => {
     const { gateway, board } = service("devops", [card({ status: "In review" }), scratchpad()]);
-    await board.devopsWriteScratchpad("Reviewing card #4", { repository: repo, number: 4 });
 
     await expect(board.devopsVerifyProduction(repo, 4, "Live smoke test passed.")).rejects.toThrow(
       /must be Done/,

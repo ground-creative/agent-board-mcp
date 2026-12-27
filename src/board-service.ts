@@ -1,10 +1,8 @@
-import { readFocusMarker, withFocusMarker } from "./focus.js";
 import type {
   BoardConfig,
   BoardGateway,
   BoardItem,
   CardRef,
-  FocusMarker,
   Role,
   Status,
 } from "./types.js";
@@ -26,7 +24,7 @@ const DEVOPS_OWNED = new Set<Status>([
 export interface BoardService {
   config(): BoardConfig;
   whoami(): Promise<{ login: string; role: Role }>;
-  triage(): Promise<{ cards: BoardItem[]; scratchpad?: BoardItem }>;
+  triage(): Promise<{ cards: BoardItem[]; scratchpad?: BoardItem; scratchpads?: BoardItem[] }>;
   getCard(repository: string, number: number): Promise<BoardItem>;
   developerStartCard(repository: string, number: number): Promise<BoardItem>;
   developerAskQuestion(repository: string, number: number, question: string): Promise<BoardItem>;
@@ -36,8 +34,8 @@ export interface BoardService {
     report: string,
     prUrl: string,
   ): Promise<BoardItem>;
-  devopsReadScratchpad(): Promise<BoardItem | null>;
-  devopsWriteScratchpad(entry: string, focus?: { repository: string; number: number }): Promise<BoardItem>;
+  devopsReadScratchpad(project?: string): Promise<BoardItem | null>;
+  devopsWriteScratchpad(body: string, project?: string): Promise<BoardItem>;
   devopsReviewCard(repository: string, number: number): Promise<BoardItem>;
   devopsReturnCard(repository: string, number: number, reason: string): Promise<BoardItem>;
   devopsCompleteCard(repository: string, number: number, note: string): Promise<BoardItem>;
@@ -66,11 +64,19 @@ export class BoardService implements BoardService {
     if (this.role() !== "devops") throw new PolicyError("this tool is available only to the DevOps role");
   }
 
+  private scopeName(): string {
+    return this.cfg.projectName ?? "the configured board";
+  }
+
+  private inScope(item: BoardItem): boolean {
+    return !this.cfg.projectName || item.project === this.cfg.projectName;
+  }
+
   private async itemFor(ref: CardRef): Promise<BoardItem> {
     const item = await this.gateway.getItem(ref);
-    if (!item) throw new PolicyError(`card ${ref.repository}#${ref.number} is not on project ${this.cfg.projectName}`);
-    if (item.project !== this.cfg.projectName) {
-      throw new PolicyError(`card ${ref.repository}#${ref.number} is outside project ${this.cfg.projectName}`);
+    if (!item) throw new PolicyError(`card ${ref.repository}#${ref.number} was not found on the configured board`);
+    if (!this.inScope(item)) {
+      throw new PolicyError(`card ${ref.repository}#${ref.number} is outside ${this.scopeName()}`);
     }
     return item;
   }
@@ -107,7 +113,7 @@ export class BoardService implements BoardService {
     return { login: viewer.login, role: this.role() };
   }
 
-  async triage(): Promise<{ cards: BoardItem[]; scratchpad?: BoardItem }> {
+  async triage(): Promise<{ cards: BoardItem[]; scratchpad?: BoardItem; scratchpads?: BoardItem[] }> {
     const viewer = await this.gateway.viewer();
     const items = await this.gateway.listProjectItems();
     if (this.role() === "developer") {
@@ -115,23 +121,30 @@ export class BoardService implements BoardService {
         (item) =>
           item.type === "ISSUE" &&
           item.state === "OPEN" &&
-          item.project === this.cfg.projectName &&
+          this.inScope(item) &&
           item.assignees.includes(viewer.login) &&
           item.status !== null &&
           DEV_TURN.has(item.status),
       );
       return { cards };
     }
-    const scratchpad = await this.scratchpadItem();
+    const scratchpads = items.filter(
+      (item) => item.type === "DRAFT_ISSUE" && item.title.startsWith("[devops scratchpad] ") && this.inScope(item),
+    );
+    const scratchpad = scratchpads.length === 1 ? scratchpads[0] : undefined;
     const cards = items.filter(
       (item) =>
         item.type === "ISSUE" &&
         item.state === "OPEN" &&
-        item.project === this.cfg.projectName &&
+        this.inScope(item) &&
         item.status !== null &&
         (item.status === "Waiting" || item.status === "In review"),
     );
-    return { cards, ...(scratchpad ? { scratchpad } : {}) };
+    return {
+      cards,
+      ...(scratchpad ? { scratchpad } : {}),
+      ...(scratchpads.length ? { scratchpads } : {}),
+    };
   }
 
   async getCard(repository: string, number: number): Promise<BoardItem> {
@@ -171,7 +184,7 @@ export class BoardService implements BoardService {
       (candidate) =>
         candidate.type === "ISSUE" &&
         candidate.state === "OPEN" &&
-        candidate.project === this.cfg.projectName &&
+        this.inScope(candidate) &&
         candidate.assignees.includes(viewer.login) &&
         candidate.status !== null &&
         DEV_ACTIVE.has(candidate.status) &&
@@ -230,27 +243,36 @@ export class BoardService implements BoardService {
     return this.readBack(item, "Waiting", before, beforeState, text);
   }
 
-  private async scratchpadItem(): Promise<BoardItem | undefined> {
+  private scratchpadTitle(project: string): string {
+    return `[devops scratchpad] ${project}`;
+  }
+
+  private async scratchpadItem(project = this.cfg.projectName): Promise<BoardItem | undefined> {
+    if (!project) {
+      throw new PolicyError("pass project when the server is not scoped to one Project value");
+    }
     const items = await this.gateway.listProjectItems();
+    const title = this.scratchpadTitle(project);
     const matches = items.filter(
-      (item) =>
-        item.type === "DRAFT_ISSUE" &&
-        item.project === this.cfg.projectName &&
-        item.title === `[devops scratchpad] ${this.cfg.projectName}`,
+      (item) => item.type === "DRAFT_ISSUE" && item.title === title && this.inScope(item),
     );
-    if (matches.length > 1) throw new PolicyError("more than one DevOps scratchpad exists on this project");
+    if (matches.length > 1) throw new PolicyError(`more than one DevOps scratchpad exists for ${project}`);
     return matches[0];
   }
 
-  async devopsReadScratchpad(): Promise<BoardItem | null> {
+  async devopsReadScratchpad(project?: string): Promise<BoardItem | null> {
     this.assertDevops();
-    return (await this.scratchpadItem()) ?? null;
+    return (await this.scratchpadItem(project)) ?? null;
   }
 
-  private async requireScratchpad(): Promise<BoardItem> {
-    const scratchpad = await this.scratchpadItem();
+  private async requireScratchpad(project?: string): Promise<BoardItem> {
+    const name = project ?? this.cfg.projectName;
+    if (!name) {
+      throw new PolicyError("pass project when the server is not scoped to one Project value");
+    }
+    const scratchpad = await this.scratchpadItem(name);
     if (!scratchpad) {
-      throw new PolicyError(`DevOps scratchpad [devops scratchpad] ${this.cfg.projectName} is required`);
+      throw new PolicyError(`DevOps scratchpad ${this.scratchpadTitle(name)} is required`);
     }
     if (!scratchpad.assignees.includes((await this.gateway.viewer()).login)) {
       throw new PolicyError("DevOps scratchpad is not assigned to the authenticated DevOps account");
@@ -258,62 +280,35 @@ export class BoardService implements BoardService {
     return scratchpad;
   }
 
-  async devopsWriteScratchpad(
-    entry: string,
-    focus?: { repository: string; number: number },
-  ): Promise<BoardItem> {
+  async devopsWriteScratchpad(body: string, project?: string): Promise<BoardItem> {
     this.assertDevops();
-    const scratchpad = await this.requireScratchpad();
-    const text = entry.trim();
-    if (!text) throw new PolicyError("scratchpad entry is required");
-    const validatedFocus = focus ? repositoryRef(focus.repository, focus.number) : undefined;
-    if (validatedFocus) await this.itemFor(validatedFocus);
-    const existing = readFocusMarker(scratchpad.body);
+    const scratchpad = await this.requireScratchpad(project);
+    const text = body.trim();
+    if (!text) throw new PolicyError("scratchpad body is required");
     const before = [...scratchpad.assignees];
-    const viewer = await this.gateway.viewer();
-    const date = new Date().toISOString().slice(0, 10);
-    const datedEntry = `**${date}** — ${text}`;
-    const marker: FocusMarker = {
-      repository: validatedFocus?.repository ?? existing?.repository ?? "",
-      number: validatedFocus?.number ?? existing?.number ?? 0,
-      note: text,
-      at: new Date().toISOString(),
-    };
-    const body = `${datedEntry}\n\n${withFocusMarker(scratchpad.body, marker)}\n\n— devops (AI agent) · ${viewer.login}`;
-    await this.gateway.updateDraftBody(scratchpad, body);
-    const after = await this.requireScratchpad();
+    await this.gateway.updateDraftBody(scratchpad, text);
+    const after = await this.requireScratchpad(project);
     if (!sameMembers(after.assignees, before)) {
       throw new PolicyError("write verification failed: scratchpad assignee changed");
     }
-    if (!after.body.includes(datedEntry)) {
-      throw new PolicyError("write verification failed: scratchpad entry was not stored");
-    }
-    if (validatedFocus) {
-      const afterFocus = readFocusMarker(after.body);
-      if (!afterFocus || afterFocus.repository !== validatedFocus.repository || afterFocus.number !== validatedFocus.number) {
-        throw new PolicyError("write verification failed: scratchpad focus was not stored");
-      }
+    if (after.body !== text) {
+      throw new PolicyError("write verification failed: scratchpad body was not stored");
     }
     return after;
   }
 
-  private async requireDevopsFocus(ref: CardRef): Promise<BoardItem> {
+  private async devopsTransitionItem(repository: string, number: number): Promise<BoardItem> {
     this.assertDevops();
-    const item = await this.devopsItem(ref.repository, ref.number);
+    const item = await this.devopsItem(repository, number);
     if (item.status === null) throw new PolicyError("card status is empty");
-    const scratchpad = await this.requireScratchpad();
-    const focus = readFocusMarker(scratchpad.body);
-    if (!focus || focus.repository !== ref.repository || focus.number !== ref.number) {
-      throw new PolicyError(
-        `scratchpad must focus on ${ref.repository}#${ref.number} before this operations; current focus is ${focus ? `${focus.repository}#${focus.number}` : "none"}`,
-      );
-    }
+    if (!item.project) throw new PolicyError("card has no Project value");
+    await this.requireScratchpad(item.project);
     return item;
   }
 
   async devopsReviewCard(repository: string, number: number): Promise<BoardItem> {
     const ref = repositoryRef(repository, number);
-    const item = await this.requireDevopsFocus(ref);
+    const item = await this.devopsTransitionItem(ref.repository, ref.number);
     if (item.status !== "Waiting") {
       throw new PolicyError(`card must be Waiting before DevOps review, got ${item.status}`);
     }
@@ -325,7 +320,7 @@ export class BoardService implements BoardService {
 
   async devopsReturnCard(repository: string, number: number, reason: string): Promise<BoardItem> {
     const ref = repositoryRef(repository, number);
-    const item = await this.requireDevopsFocus(ref);
+    const item = await this.devopsTransitionItem(ref.repository, ref.number);
     if (item.status !== "In review") {
       throw new PolicyError(`card must be In review before returning it, got ${item.status}`);
     }
@@ -341,7 +336,7 @@ export class BoardService implements BoardService {
 
   async devopsCompleteCard(repository: string, number: number, note: string): Promise<BoardItem> {
     const ref = repositoryRef(repository, number);
-    const item = await this.requireDevopsFocus(ref);
+    const item = await this.devopsTransitionItem(ref.repository, ref.number);
     if (item.status !== "In review") {
       throw new PolicyError(`card must be In review before completion, got ${item.status}`);
     }
@@ -357,7 +352,7 @@ export class BoardService implements BoardService {
 
   async devopsVerifyProduction(repository: string, number: number, evidence: string): Promise<BoardItem> {
     const ref = repositoryRef(repository, number);
-    const item = await this.requireDevopsFocus(ref);
+    const item = await this.devopsTransitionItem(ref.repository, ref.number);
     if (item.status !== "Done") {
       throw new PolicyError(`card must be Done before production verification, got ${item.status}`);
     }

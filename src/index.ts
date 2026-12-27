@@ -74,7 +74,7 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
     {
       title: "Board triage",
       description:
-        "Return cards that are the configured role's turn, limited to the configured project. Developer cards are Todo, Requires followup or In progress; DevOps cards are Waiting or In review, with the scratchpad included.",
+        "Return cards that are the configured role's turn on the board. When AGENT_BOARD_PROJECT is set, only that Project value is included. Developer cards are Todo, Requires followup or In progress; DevOps cards are Waiting or In review, with the scratchpad included when the scope has one.",
       inputSchema: z.object({}),
     },
     async () => call(() => service.triage()),
@@ -134,10 +134,10 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
       "devops_read_scratchpad",
       {
         title: "Read DevOps scratchpad",
-        description: "Read the project's DevOps scratchpad and its current focus.",
-        inputSchema: z.object({}),
+        description: "Read the [devops scratchpad] <project> draft. Optional project overrides the configured scope.",
+        inputSchema: z.object({ project: z.string().optional() }),
       },
-      async () => call(() => service.devopsReadScratchpad()),
+      async ({ project }: { project?: string }) => call(() => service.devopsReadScratchpad(project)),
     );
 
     register(
@@ -145,33 +145,14 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
       {
         title: "Write DevOps scratchpad",
         description:
-          "Append a dated scratchpad entry and optionally set the focus to one card before a DevOps operation.",
+          "Replace the scratchpad body with the complete working-set document, rebuilt from the board and the open cards. Read back and verified. Optional project overrides the configured scope.",
         inputSchema: z.object({
-          entry: z.string().min(1),
-          focus_repository: z.string().optional().describe("owner/repo of the selected card"),
-          focus_number: z.number().int().positive().optional().describe("issue number of the selected card"),
+          body: z.string().min(1).describe("The complete scratchpad body"),
+          project: z.string().optional(),
         }),
       },
-      async ({
-        entry,
-        focus_repository,
-        focus_number,
-      }: {
-        entry: string;
-        focus_repository?: string;
-        focus_number?: number;
-      }) =>
-        call(() => {
-          if ((focus_repository === undefined) !== (focus_number === undefined)) {
-            throw new PolicyError("focus_repository and focus_number must be supplied together");
-          }
-          return service.devopsWriteScratchpad(
-            entry,
-            focus_repository && focus_number
-              ? { repository: focus_repository, number: focus_number }
-              : undefined,
-          );
-        }),
+      async ({ body, project }: { body: string; project?: string }) =>
+        call(() => service.devopsWriteScratchpad(body, project)),
     );
 
     register(
@@ -179,7 +160,7 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
       {
         title: "Start DevOps review",
         description:
-          "Require the scratchpad to focus on this card and move a Waiting card to In review. DevOps-only status transition.",
+          "Require the project's DevOps scratchpad to exist and be assigned to the DevOps account, then move a Waiting card to In review.",
         inputSchema: cardInput,
       },
       async ({ repository, number }: z.infer<typeof cardInput>) =>
@@ -191,7 +172,7 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
       {
         title: "Return a card",
         description:
-          "Require scratchpad focus, post the reason and move an In review card to Requires followup for the Developer.",
+          "Require the project scratchpad, post the reason and move an In review card to Requires followup for the Developer.",
         inputSchema: cardInput.extend({ reason: z.string().min(1) }),
       },
       async ({ repository, number, reason }: { repository: string; number: number; reason: string }) =>
@@ -203,7 +184,7 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
       {
         title: "Complete a card",
         description:
-          "Require scratchpad focus, post the completion note and move an In review card to Done. Production still needs separate verification.",
+          "Require the project scratchpad, post the completion note and move an In review card to Done. Production still needs separate verification.",
         inputSchema: cardInput.extend({ note: z.string().min(1) }),
       },
       async ({ repository, number, note }: { repository: string; number: number; note: string }) =>
@@ -215,7 +196,7 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
       {
         title: "Verify production",
         description:
-          "Require scratchpad focus, post live verification evidence and move a Done card to Production.",
+          "Require the project scratchpad, post live verification evidence and move a Done card to Production.",
         inputSchema: cardInput.extend({ evidence: z.string().min(1) }),
       },
       async ({ repository, number, evidence }: { repository: string; number: number; evidence: string }) =>

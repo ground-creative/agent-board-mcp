@@ -14,9 +14,10 @@ ships). Each role runs its own server process with `AGENT_BOARD_ROLE` set.
   tools and the Developer tools; a DevOps server exposes only the shared tools
   and the DevOps tools. A tool belonging to the other role is not registered, and
   calling one through a mismatched service returns an error.
-- **Scoped to one board and one project.** `AGENT_BOARD_ORG`,
-  `AGENT_BOARD_PROJECT_NUMBER` and `AGENT_BOARD_PROJECT` fix the board and the
-  `Project` field value. Cards from another project are refused.
+- **Board-wide by default; optional project scope.** `AGENT_BOARD_ORG` and
+  `AGENT_BOARD_PROJECT_NUMBER` select the board. If `AGENT_BOARD_PROJECT` is set,
+  only cards with that `Project` value are accepted; if it is omitted, the server
+  works across all projects on the board.
 - **Cards are addressed by `owner/repo` plus issue number**, not by issue number
   alone, so two repositories cannot collide.
 - **Status moves are role-checked.** Only DevOps tools can set `In review`,
@@ -29,14 +30,12 @@ ships). Each role runs its own server process with `AGENT_BOARD_ROLE` set.
 - **Handover proof.** `developer_handoff_card` requires a non-empty report and an
   open, unmerged pull request in the card's repository with base branch `dev`. A
   PR targeting `main` is rejected.
-- **DevOps scratchpad.** DevOps transitions require the project's
-  `[devops scratchpad] <project>` draft, assigned to the DevOps account, with its
-  focus marker set to the card being acted on. `devops_write_scratchpad` appends
-  a dated entry and sets that focus. **Known gap:** the marker and this tool's
-  append model do not match the skills' scratchpad procedure, which rebuilds the
-  whole draft body from the board on every update and never uses a focus marker.
-  Card transitions therefore fail until `devops_write_scratchpad` has been called
-  with that card; this needs reconciling before the skills switch over.
+- **DevOps scratchpad.** DevOps transitions require the card's project to have a
+  `[devops scratchpad] <project>` draft assigned to the DevOps account.
+  `devops_write_scratchpad` replaces the draft's complete body with the supplied
+  working-set document and reads it back. It does not append log entries or
+  inject hidden focus markers; the body follows the skill's scratchpad
+  procedure.
 - **Signed audit comments.** Every status move also posts a comment on the
   card's issue (question, report, return reason, completion note or live
   evidence), signed with the role and the GitHub login.
@@ -73,7 +72,7 @@ Shared by both roles:
 | Tool | Returns |
 | --- | --- |
 | `board_whoami` | the authenticated GitHub account and the configured role |
-| `board_triage` | the cards it is this role's turn on, within the configured project |
+| `board_triage` | the cards it is this role's turn on, in the configured scope |
 | `board_get_card` | one card, addressed by `repository` (`owner/repo`) and issue `number` |
 
 Developer role:
@@ -88,8 +87,8 @@ DevOps role:
 
 | Tool | Does |
 | --- | --- |
-| `devops_read_scratchpad` | reads the project's DevOps scratchpad and its current focus |
-| `devops_write_scratchpad` | appends a dated entry; `focus_repository` + `focus_number` select the card the next transition will act on |
+| `devops_read_scratchpad` | reads the `[devops scratchpad] <project>` draft; optional `project` |
+| `devops_write_scratchpad` | replaces the complete scratchpad body; optional `project` |
 | `devops_review_card` | `Waiting` → `In review` |
 | `devops_return_card` | `In review` → `Requires followup`, posts the reason |
 | `devops_complete_card` | `In review` → `Done`, posts the completion note |
@@ -140,7 +139,7 @@ Reload the host and start a new session; each role then sees only its own tools.
 | `AGENT_BOARD_ROLE` | yes | `developer` or `devops` |
 | `AGENT_BOARD_ORG` | yes | GitHub organisation login |
 | `AGENT_BOARD_PROJECT_NUMBER` | yes | project number from the board URL |
-| `AGENT_BOARD_PROJECT` | yes | the card's `Project` field value, used to scope every operation |
+| `AGENT_BOARD_PROJECT` | no | optional `Project` field value; omit to work across all projects on the board |
 
 The installer sets these per role. A manual stdio entry looks like:
 
