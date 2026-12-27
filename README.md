@@ -32,7 +32,11 @@ ships). Each role runs its own server process with `AGENT_BOARD_ROLE` set.
 - **DevOps scratchpad.** DevOps transitions require the project's
   `[devops scratchpad] <project>` draft, assigned to the DevOps account, with its
   focus marker set to the card being acted on. `devops_write_scratchpad` appends
-  a dated entry and sets that focus.
+  a dated entry and sets that focus. **Known gap:** the marker and this tool's
+  append model do not match the skills' scratchpad procedure, which rebuilds the
+  whole draft body from the board on every update and never uses a focus marker.
+  Card transitions therefore fail until `devops_write_scratchpad` has been called
+  with that card; this needs reconciling before the skills switch over.
 - **Signed audit comments.** Every status move also posts a comment on the
   card's issue (question, report, return reason, completion note or live
   evidence), signed with the role and the GitHub login.
