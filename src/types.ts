@@ -26,7 +26,8 @@ export interface BoardTarget {
 export interface BoardSelector {
   org?: string;
   projectNumber?: number;
-  project?: string;
+  /** Project field value, or "all" for every project on the board. Never omitted. */
+  project: string;
 }
 
 export interface CardRef {

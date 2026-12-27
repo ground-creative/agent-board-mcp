@@ -19,9 +19,9 @@ ships). Each role runs its own server process with `AGENT_BOARD_ROLE` set.
   one server process serves every repository and every board. `AGENT_BOARD_ORG`
   and `AGENT_BOARD_PROJECT_NUMBER` are optional defaults for when the call omits
   them.
-- **The project filter is a query option.** `project` narrows a call to one
-  `Project` field value. Omit it, or pass `"all"`, to cover every project on the
-  board — use that when the operator asks to check everything.
+- **The project filter is required on every call.** `project` is either one
+  `Project` field value or `"all"`. `"all"` covers every project on the board —
+  use it when the operator asks to check everything.
 - **Cards are addressed by `owner/repo` plus issue number**, not by issue number
   alone, so two repositories cannot collide.
 - **Status moves are role-checked.** Only DevOps tools can set `In review`,
@@ -85,7 +85,7 @@ Every tool except `board_whoami` accepts the board selector:
 | --- | --- | --- |
 | `org` | unless defaulted | GitHub organisation login of the board |
 | `project_number` | unless defaulted | number of the GitHub Projects board |
-| `project` | no | `Project` field value to filter by; omit or `"all"` for the whole board |
+| `project` | yes | `Project` field value, e.g. `Jinda Website`, or `"all"` for the whole board |
 
 Developer role:
 
@@ -99,8 +99,8 @@ DevOps role:
 
 | Tool | Does |
 | --- | --- |
-| `devops_read_scratchpad` | reads the `[devops scratchpad] <project>` draft (`project` is required here) |
-| `devops_write_scratchpad` | replaces the complete scratchpad body (`project` is required here) |
+| `devops_read_scratchpad` | reads the `[devops scratchpad] <project>` draft for the named `project` |
+| `devops_write_scratchpad` | replaces that scratchpad's complete body |
 | `devops_review_card` | `Waiting` → `In review` |
 | `devops_return_card` | `In review` → `Requires followup`, posts the reason |
 | `devops_complete_card` | `In review` → `Done`, posts the completion note |

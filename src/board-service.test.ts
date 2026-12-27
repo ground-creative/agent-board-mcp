@@ -75,7 +75,7 @@ const developer: Viewer = { login: "dev-account", id: "dev-id" };
 const devops: Viewer = { login: "devops-account", id: "ops-id" };
 const repo = "Jinda-Outsourcing-Co-Ltd/JINDA_Website";
 const project = "Jinda Website";
-const board: BoardSelector = { org: "Jinda-Outsourcing-Co-Ltd", projectNumber: 1 };
+const board: BoardSelector = { org: "Jinda-Outsourcing-Co-Ltd", projectNumber: 1, project: "all" };
 const jinda: BoardSelector = { ...board, project };
 
 function config(role: "developer" | "devops"): BoardConfig {
@@ -127,7 +127,7 @@ describe("Board selection", () => {
   it("uses the per-call board from the tool arguments", async () => {
     const { gateway, board: svc } = service("developer", [card()]);
 
-    await svc.developerStartCard({ org: "Other-Org", projectNumber: 9 }, repo, 4);
+    await svc.developerStartCard({ org: "Other-Org", projectNumber: 9, project }, repo, 4);
 
     expect(gateway.boards).toContainEqual({ org: "Other-Org", projectNumber: 9 });
   });
@@ -140,7 +140,7 @@ describe("Board selection", () => {
       projectNumber: 1,
     });
 
-    await svc.developerStartCard({}, repo, 4);
+    await svc.developerStartCard({ project }, repo, 4);
 
     expect(gateway.boards).toContainEqual({ org: "Jinda-Outsourcing-Co-Ltd", projectNumber: 1 });
   });
@@ -148,7 +148,15 @@ describe("Board selection", () => {
   it("requires a board when neither the call nor the env supplies one", async () => {
     const { board: svc } = service("developer", [card()]);
 
-    await expect(svc.developerStartCard({}, repo, 4)).rejects.toThrow(/org is required/);
+    await expect(svc.developerStartCard({ project: "all" }, repo, 4)).rejects.toThrow(/org is required/);
+  });
+
+  it("requires project: a name or all, never omitted", async () => {
+    const { board: svc } = service("developer", [card()]);
+
+    await expect(svc.developerStartCard({ ...jinda, project: "" }, repo, 4)).rejects.toThrow(
+      /project is required/,
+    );
   });
 
   it("treats project: all as every Project value on the board", async () => {
@@ -245,7 +253,7 @@ describe("Developer policy", () => {
     expect(gateway.statusWrites).toEqual([]);
   });
 
-  it("works across projects when no project filter is passed", async () => {
+  it("works across projects when project is all", async () => {
     const { gateway, board: svc } = service("developer", [card({ project: "Other Project" })]);
 
     const result = await svc.developerStartCard(board, repo, 4);

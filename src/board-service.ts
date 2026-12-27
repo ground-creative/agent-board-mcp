@@ -69,6 +69,7 @@ export class BoardService implements BoardService {
 
   /** Resolve the target board, falling back to optional env defaults. */
   private board(selector: BoardSelector): BoardTarget {
+    if (!selector.project) throw new PolicyError('project is required: pass a Project value or "all"');
     const org = selector.org ?? this.cfg.org;
     const projectNumber = selector.projectNumber ?? this.cfg.projectNumber;
     if (!org) throw new PolicyError("org is required (pass it or set AGENT_BOARD_ORG)");
@@ -81,10 +82,9 @@ export class BoardService implements BoardService {
     return { org, projectNumber };
   }
 
-  /** "all" or undefined means no Project-field filter. */
+  /** "all" means no Project-field filter; any other value must match exactly. */
   private inScope(item: BoardItem, selector: BoardSelector): boolean {
-    const project = selector.project;
-    return !project || project === "all" || item.project === project;
+    return selector.project === "all" || item.project === selector.project;
   }
 
   private async itemFor(selector: BoardSelector, ref: CardRef): Promise<BoardItem> {

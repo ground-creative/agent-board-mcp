@@ -57,12 +57,10 @@ const boardInput = z.object({
     .describe("GitHub Projects board number; defaults to AGENT_BOARD_PROJECT_NUMBER"),
   project: z
     .string()
-    .optional()
-    .describe('Project field value to filter by; omit or pass "all" for every project on the board'),
+    .min(1)
+    .describe('Project field value, e.g. "Jinda Website", or "all" for every project on the board'),
 });
-const scratchpadInput = boardInput.extend({
-  project: z.string().min(1).describe("The Project field value, e.g. \"Jinda Website\""),
-});
+const scratchpadInput = boardInput;
 const cardInput = boardInput.extend({
   repository: z.string().describe("GitHub repository in owner/repo form"),
   number: z.number().int().positive().describe("GitHub issue number, not the project item ID"),
@@ -73,13 +71,12 @@ const handoffInput = cardInput.extend({
   pr_url: z.string().url().describe("Open pull request targeting dev"),
 });
 
-type BoardArgs = { org?: string | undefined; project_number?: number | undefined; project?: string | undefined };
+type BoardArgs = { org?: string | undefined; project_number?: number | undefined; project: string };
 
 function selector(args: BoardArgs): BoardSelector {
-  const result: BoardSelector = {};
+  const result: BoardSelector = { project: args.project };
   if (args.org !== undefined) result.org = args.org;
   if (args.project_number !== undefined) result.projectNumber = args.project_number;
-  if (args.project !== undefined) result.project = args.project;
   return result;
 }
 
@@ -164,8 +161,8 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
         description: "Read the [devops scratchpad] <project> draft on the selected board.",
         inputSchema: scratchpadInput,
       },
-      async ({ project, ...args }: z.infer<typeof scratchpadInput>) =>
-        call(() => service.devopsReadScratchpad(selector(args), project)),
+      async (args: z.infer<typeof scratchpadInput>) =>
+        call(() => service.devopsReadScratchpad(selector(args), args.project)),
     );
 
     register(
@@ -176,8 +173,8 @@ function registerTool(server: McpServer, role: "developer" | "devops", service: 
           "Replace the scratchpad body with the complete working-set document, rebuilt from the board and the open cards. Read back and verified.",
         inputSchema: scratchpadInput.extend({ body: z.string().min(1).describe("The complete scratchpad body") }),
       },
-      async ({ body, project, ...args }: z.infer<typeof scratchpadInput> & { body: string }) =>
-        call(() => service.devopsWriteScratchpad(selector(args), project, body)),
+      async (args: z.infer<typeof scratchpadInput> & { body: string }) =>
+        call(() => service.devopsWriteScratchpad(selector(args), args.project, args.body)),
     );
 
     register(
