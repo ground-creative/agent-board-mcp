@@ -87,24 +87,31 @@ function copilotFile(env) {
   return resolve(root, "mcp-config.json");
 }
 
+function vscodeFile(env) {
+  const home = env.HOME || env.USERPROFILE;
+  if (!home) throw new Error("HOME is required");
+  const root = env.XDG_CONFIG_HOME || resolve(home, ".config");
+  return resolve(root, "Code", "User", "mcp.json");
+}
+
 function readConfig(path) {
   if (!existsSync(path)) return {};
   let value;
   try {
     value = JSON.parse(readFileSync(path, "utf8"));
   } catch {
-    throw new Error(`could not parse ${path}; fix the JSON and retry`);
+    throw new Error(`cannot parse ${path}; fix the JSON and retry`);
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${path} must contain a JSON object`);
   }
-  if (
-    value.mcpServers !== undefined &&
-    (!value.mcpServers ||
-      typeof value.mcpServers !== "object" ||
-      Array.isArray(value.mcpServers))
-  ) {
-    throw new Error(`${path} mcpServers must be an object`);
+  for (const key of ["mcpServers", "servers"]) {
+    if (
+      value[key] !== undefined &&
+      (!value[key] || typeof value[key] !== "object" || Array.isArray(value[key]))
+    ) {
+      throw new Error(`${path} ${key} must be an object`);
+    }
   }
   return value;
 }
@@ -126,11 +133,21 @@ function claude(options, args) {
       env.HOME || env.USERPROFILE || "",
       ".claude",
     );
-  return execFileSync(env.CLAUDE_CLI || "claude", args, {
-    env,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const executable = env.CLAUDE_CLI || "claude";
+  try {
+    return execFileSync(executable, args, {
+      env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      throw new Error(
+        `claude CLI not found (${executable}); the Claude harness requires the 'claude' CLI on PATH`,
+      );
+    }
+    throw error;
+  }
 }
 
 function claudeEntry(options) {
@@ -146,8 +163,13 @@ function claudeEntry(options) {
   return serverEntry(options);
 }
 
-function existingCopilotEntry(path) {
-  return readConfig(path).mcpServers?.["agent-board-developer"];
+function copilotTargets(options) {
+  // VS Code reads `servers` from its own user mcp.json; native Copilot reads
+  // `mcpServers` from ~/.copilot/mcp-config.json. Both are maintained.
+  return [
+    { path: copilotFile(options.env), key: "mcpServers" },
+    { path: vscodeFile(options.env), key: "servers" },
+  ];
 }
 
 function assertManagedEntry(options) {
@@ -175,36 +197,38 @@ export function install(options) {
     ]);
     return claudeEntry(options);
   }
-  const path = copilotFile(options.env);
-  const config = readConfig(path);
-  config.mcpServers ??= {};
-  if (config.mcpServers["agent-board-developer"] !== undefined) {
-    if (
-      JSON.stringify(config.mcpServers["agent-board-developer"]) !==
-      JSON.stringify(serverEntry(options))
-    ) {
-      throw new Error(
-        "agent-board-developer is already configured or locally modified; use the managed update procedure",
-      );
+  const entry = serverEntry(options);
+  for (const { path, key } of copilotTargets(options)) {
+    const config = readConfig(path);
+    config[key] ??= {};
+    const existing = config[key]["agent-board-developer"];
+    if (existing !== undefined) {
+      if (JSON.stringify(existing) !== JSON.stringify(entry)) {
+        throw new Error(
+          `agent-board-developer is already configured or locally modified in ${path}; use the managed update procedure`,
+        );
+      }
+      continue;
     }
-    return serverEntry(options);
+    config[key]["agent-board-developer"] = entry;
+    writeConfig(path, config);
   }
-  config.mcpServers["agent-board-developer"] = serverEntry(options);
-  writeConfig(path, config);
-  return serverEntry(options);
+  return entry;
 }
 
 export function check(options) {
   assertManagedEntry(options);
   if (options.harness === "claude") return claudeEntry(options);
-  const path = copilotFile(options.env);
-  const actual = readConfig(path).mcpServers?.["agent-board-developer"];
-  if (JSON.stringify(actual) !== JSON.stringify(serverEntry(options))) {
-    throw new Error(
-      `agent-board-developer differs from its managed configuration in ${path}`,
-    );
+  const entry = serverEntry(options);
+  for (const { path, key } of copilotTargets(options)) {
+    const actual = readConfig(path)[key]?.["agent-board-developer"];
+    if (JSON.stringify(actual) !== JSON.stringify(entry)) {
+      throw new Error(
+        `agent-board-developer differs from its managed configuration in ${path}`,
+      );
+    }
   }
-  return serverEntry(options);
+  return entry;
 }
 
 export function uninstall(options) {
@@ -219,17 +243,19 @@ export function uninstall(options) {
     ]);
     return;
   }
-  const path = copilotFile(options.env);
-  const config = readConfig(path);
-  const actual = config.mcpServers?.["agent-board-developer"];
-  if (actual === undefined) return;
-  if (JSON.stringify(actual) !== JSON.stringify(serverEntry(options))) {
-    throw new Error(
-      "modified agent-board-developer configuration will not be removed",
-    );
+  const entry = serverEntry(options);
+  for (const { path, key } of copilotTargets(options)) {
+    const config = readConfig(path);
+    const actual = config[key]?.["agent-board-developer"];
+    if (actual === undefined) continue;
+    if (JSON.stringify(actual) !== JSON.stringify(entry)) {
+      throw new Error(
+        `modified agent-board-developer configuration will not be removed in ${path}`,
+      );
+    }
+    delete config[key]["agent-board-developer"];
+    writeConfig(path, config);
   }
-  delete config.mcpServers["agent-board-developer"];
-  writeConfig(path, config);
 }
 
 export function main(argv = process.argv.slice(2), env = process.env) {

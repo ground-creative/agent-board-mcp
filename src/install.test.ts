@@ -39,27 +39,45 @@ describe("managed MCP installer", () => {
     expect(JSON.stringify(entry)).not.toContain("TOKEN");
   });
 
-  it("installs only Developer into native Copilot configuration and preserves other servers", () => {
+  it("installs only Developer into native Copilot and VS Code configurations and preserves other servers", () => {
     const root = home();
-    const file = join(root, ".copilot", "mcp-config.json");
+    const nativeFile = join(root, ".copilot", "mcp-config.json");
+    const vscodeFile = join(root, ".config", "Code", "User", "mcp.json");
     const entry = join(root, "managed", "index.js");
     mkdirSync(join(root, ".copilot"), { recursive: true });
+    mkdirSync(join(root, ".config", "Code", "User"), { recursive: true });
     mkdirSync(join(root, "managed"), { recursive: true });
     writeFileSync(entry, "// test");
     const opts = options(root);
     writeFileSync(opts.launcher, "// test");
-    writeFileSync(file, JSON.stringify({ mcpServers: { unrelated: { type: "stdio", command: "other" } } }));
+    writeFileSync(nativeFile, JSON.stringify({ mcpServers: { unrelated: { type: "stdio", command: "other" } } }));
+    writeFileSync(vscodeFile, JSON.stringify({
+      servers: {
+        "agent-board-devops": { type: "stdio", command: "node", args: ["/devops/build/index.js"], env: { AGENT_BOARD_ROLE: "devops" } },
+        unrelated: { type: "stdio", command: "other" },
+      },
+    }));
     install(opts);
 
-    const config = JSON.parse(readFileSync(file, "utf8"));
-    expect(config.mcpServers["agent-board-developer"].args).toEqual([process.execPath, entry]);
-    expect(config.mcpServers["agent-board-devops"]).toBeUndefined();
-    expect(config.mcpServers.unrelated.command).toBe("other");
+    const native = JSON.parse(readFileSync(nativeFile, "utf8"));
+    expect(native.mcpServers["agent-board-developer"].args).toEqual([process.execPath, entry]);
+    expect(native.mcpServers["agent-board-devops"]).toBeUndefined();
+    expect(native.mcpServers.unrelated.command).toBe("other");
+    const vscode = JSON.parse(readFileSync(vscodeFile, "utf8"));
+    expect(vscode.servers["agent-board-developer"]).toEqual(serverEntry(opts));
+    expect(vscode.servers["agent-board-devops"].env.AGENT_BOARD_ROLE).toBe("devops");
+    expect(vscode.servers.unrelated.command).toBe("other");
     expect(check(opts)).toEqual(serverEntry(opts));
     expect(install(opts)).toEqual(serverEntry(opts));
 
     uninstall(opts);
-    expect(JSON.parse(readFileSync(file, "utf8")).mcpServers["agent-board-developer"]).toBeUndefined();
+    const afterNative = JSON.parse(readFileSync(nativeFile, "utf8"));
+    expect(afterNative.mcpServers["agent-board-developer"]).toBeUndefined();
+    expect(afterNative.mcpServers.unrelated.command).toBe("other");
+    const afterVscode = JSON.parse(readFileSync(vscodeFile, "utf8"));
+    expect(afterVscode.servers["agent-board-developer"]).toBeUndefined();
+    expect(afterVscode.servers["agent-board-devops"].env.AGENT_BOARD_ROLE).toBe("devops");
+    expect(afterVscode.servers.unrelated.command).toBe("other");
   });
 
   it("registers Claude through its CLI with a token reference", () => {
@@ -108,5 +126,18 @@ if (args[1] === "get") console.log("agent-board-developer: ${entry}");
 
     expect(() => check(opts)).toThrow(/differs/);
     expect(() => uninstall(opts)).toThrow(/modified/);
+  });
+
+  it("reports a clear error when the claude CLI is missing", () => {
+    const root = home();
+    mkdirSync(join(root, "managed"), { recursive: true });
+    const entry = join(root, "managed", "index.js");
+    const launcher = join(root, "managed", "launch");
+    writeFileSync(entry, "// test");
+    writeFileSync(launcher, "// test");
+    const opts = parseArgs([
+      "--role", "developer", "--harness", "claude", "--entry", entry, "--launcher", launcher,
+    ], { HOME: root, CLAUDE_CLI: join(root, "missing-claude"), PATH: "/nonexistent" });
+    expect(() => install(opts)).toThrow(/claude CLI not found/);
   });
 });
