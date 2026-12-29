@@ -1,0 +1,112 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { check, install, parseArgs, serverEntry, uninstall } from "../scripts/install.mjs";
+
+const homes: string[] = [];
+function home(): string {
+  const path = mkdtempSync(join(tmpdir(), "agent-board-install-"));
+  homes.push(path);
+  return path;
+}
+
+afterEach(() => {
+  for (const path of homes.splice(0)) rmSync(path, { recursive: true, force: true });
+});
+
+function options(root: string, extra: string[] = []) {
+  const entry = join(root, "managed", "index.js");
+  const launcher = join(root, "managed", "launch");
+  return parseArgs([
+    "--role", "developer", "--harness", "copilot", "--entry", entry,
+    "--launcher", launcher, ...extra,
+  ], { HOME: root });
+}
+
+describe("managed MCP installer", () => {
+  it("rejects token arguments and non-Developer installation", () => {
+    expect(() => parseArgs(["--role", "devops"])).toThrow(/--role developer/);
+    expect(() => parseArgs(["--token", "secret"])).toThrow(/unknown argument/);
+  });
+
+  it("stores only the private launcher, never a token or token environment reference", () => {
+    const entry = serverEntry(options(home()));
+    expect(entry.command).toContain("managed/launch");
+    expect(entry.args).toHaveLength(2);
+    expect(entry.env.AGENT_BOARD_ROLE).toBe("developer");
+    expect(entry.env.GITHUB_TOKEN).toBeUndefined();
+    expect(JSON.stringify(entry)).not.toContain("TOKEN");
+  });
+
+  it("installs only Developer into native Copilot configuration and preserves other servers", () => {
+    const root = home();
+    const file = join(root, ".copilot", "mcp-config.json");
+    const entry = join(root, "managed", "index.js");
+    mkdirSync(join(root, ".copilot"), { recursive: true });
+    mkdirSync(join(root, "managed"), { recursive: true });
+    writeFileSync(entry, "// test");
+    const opts = options(root);
+    writeFileSync(opts.launcher, "// test");
+    writeFileSync(file, JSON.stringify({ mcpServers: { unrelated: { type: "stdio", command: "other" } } }));
+    install(opts);
+
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    expect(config.mcpServers["agent-board-developer"].args).toEqual([process.execPath, entry]);
+    expect(config.mcpServers["agent-board-devops"]).toBeUndefined();
+    expect(config.mcpServers.unrelated.command).toBe("other");
+    expect(check(opts)).toEqual(serverEntry(opts));
+    expect(install(opts)).toEqual(serverEntry(opts));
+
+    uninstall(opts);
+    expect(JSON.parse(readFileSync(file, "utf8")).mcpServers["agent-board-developer"]).toBeUndefined();
+  });
+
+  it("registers Claude through its CLI with a token reference", () => {
+    const root = home();
+    const entry = join(root, "managed", "index.js");
+    mkdirSync(join(root, "managed"), { recursive: true });
+    writeFileSync(entry, "// test");
+    const copilotOptions = options(root);
+    writeFileSync(copilotOptions.launcher, "// test");
+    const cli = join(root, "fake-claude.mjs");
+    writeFileSync(cli, `import { readFileSync, writeFileSync, existsSync } from "node:fs";
+const file = ${JSON.stringify(join(root, "calls.json"))};
+const args = process.argv.slice(2);
+const calls = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+calls.push(args);
+writeFileSync(file, JSON.stringify(calls));
+if (args[1] === "get") console.log("agent-board-developer: ${entry}");
+`);
+    const shim = join(root, "claude");
+    writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} "$@"\n`, { mode: 0o755 });
+    const opts = parseArgs([
+      "--role", "developer", "--harness", "claude", "--entry", entry,
+      "--launcher", copilotOptions.launcher,
+    ], { HOME: root, CLAUDE_CLI: shim, PATH: process.env.PATH });
+
+    install(opts);
+    const calls = JSON.parse(readFileSync(join(root, "calls.json"), "utf8"));
+    const args = calls[0];
+    expect(args.slice(0, 5)).toEqual(["mcp", "add-json", "--scope", "user", "agent-board-developer"]);
+    expect(JSON.parse(args[5])).toEqual(serverEntry(opts));
+    expect(args.join(" ")).not.toContain("TOKEN");
+    expect(opts.env.CLAUDE_CONFIG_DIR).toBeUndefined();
+  });
+
+  it("refuses to remove a locally modified entry", () => {
+    const root = home();
+    const opts = options(root);
+    mkdirSync(join(root, "managed"), { recursive: true });
+    writeFileSync(opts.entry, "// test");
+    writeFileSync(opts.launcher, "// test");
+    install(opts);
+    const file = join(root, ".copilot", "mcp-config.json");
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    config.mcpServers["agent-board-developer"].env.AGENT_BOARD_ORG = "changed";
+    writeFileSync(file, JSON.stringify(config));
+
+    expect(() => check(opts)).toThrow(/differs/);
+    expect(() => uninstall(opts)).toThrow(/modified/);
+  });
+});

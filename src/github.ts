@@ -1,12 +1,12 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import type {
   BoardGateway,
   BoardItem,
+  BoardNotification,
   BoardTarget,
   CardRef,
   Comment,
   CreatedCard,
+  IssueSummary,
   NewDraftCard,
   NewIssueCard,
   PullRequest,
@@ -14,7 +14,8 @@ import type {
 } from "./types.js";
 import { parsePullRequestUrl } from "./types.js";
 
-const execFileAsync = promisify(execFile);
+const GITHUB_GRAPHQL_URL = "https://api.github.com/graphql";
+const GITHUB_REST_URL = "https://api.github.com";
 
 const ITEMS_QUERY = `
 query($cursor: String, $org: String!, $projectNumber: Int!) {
@@ -38,19 +39,18 @@ query($cursor: String, $org: String!, $projectNumber: Int!) {
               id
               number
               title
-              body
               url
               state
               updatedAt
+              author { login }
               repository { nameWithOwner }
               assignees(first: 10) { nodes { login } }
-              comments(last: 20) { nodes { author { login } body createdAt } }
             }
             ... on DraftIssue {
               id
               title
-              body
               updatedAt
+              creator { login }
               assignees(first: 10) { nodes { login } }
             }
           }
@@ -65,6 +65,36 @@ query {
   viewer {
     login
     id
+  }
+}`;
+
+const ISSUE_CONTENT_QUERY = `
+query($id: ID!) {
+  node(id: $id) {
+    ... on Issue { body }
+  }
+}`;
+
+const COMMENTS_QUERY = `
+query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      comments(first: 100, after: $cursor) {
+        nodes { id author { login } body createdAt }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}`;
+
+const ISSUE_QUERY = `
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      number
+      title
+      state
+    }
   }
 }`;
 
@@ -87,6 +117,13 @@ mutation($subjectId: ID!, $body: String!) {
   }
 }`;
 
+const UPDATE_COMMENT_MUTATION = `
+mutation($id: ID!, $body: String!) {
+  updateIssueComment(input: { id: $id, body: $body }) {
+    issueComment { id }
+  }
+}`;
+
 const CLOSE_ISSUE_MUTATION = `
 mutation($issueId: ID!, $stateReason: IssueClosedStateReason) {
   closeIssue(input: { issueId: $issueId, stateReason: $stateReason }) {
@@ -97,7 +134,14 @@ mutation($issueId: ID!, $stateReason: IssueClosedStateReason) {
 const DRAFT_BODY_MUTATION = `
 mutation($draftId: ID!, $body: String!) {
   updateProjectV2DraftIssue(input: { draftIssueId: $draftId, body: $body }) {
-    projectV2DraftIssue { id }
+    draftIssue { id }
+  }
+}`;
+
+const ISSUE_BODY_MUTATION = `
+mutation($issueId: ID!, $body: String!) {
+  updateIssue(input: { id: $issueId, body: $body }) {
+    issue { id }
   }
 }`;
 
@@ -139,9 +183,26 @@ mutation($projectId: ID!, $contentId: ID!) {
 }`;
 
 const CREATE_DRAFT_MUTATION = `
-mutation($projectId: ID!, $title: String!, $body: String) {
-  addProjectV2DraftIssue(input: { projectId: $projectId, title: $title, body: $body }) {
-    projectV2Item { id }
+mutation($projectId: ID!, $title: String!, $body: String, $assigneeIds: [ID!]) {
+  addProjectV2DraftIssue(input: { projectId: $projectId, title: $title, body: $body, assigneeIds: $assigneeIds }) {
+    projectItem {
+      id
+      content { ... on DraftIssue { id } }
+    }
+  }
+}`;
+
+const DELETE_BOARD_ITEM_MUTATION = `
+mutation($projectId: ID!, $itemId: ID!) {
+  deleteProjectV2Item(input: { projectId: $projectId, itemId: $itemId }) {
+    deletedItemId
+  }
+}`;
+
+const DELETE_ISSUE_MUTATION = `
+mutation($issueId: ID!) {
+  deleteIssue(input: { issueId: $issueId }) {
+    repository { nameWithOwner }
   }
 }`;
 
@@ -156,6 +217,13 @@ mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
 const USER_QUERY = `
 query($login: String!) { user(login: $login) { id login } }`;
 
+const ASSIGNABLE_USERS_QUERY = `
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    assignableUsers(first: 100) { nodes { login } }
+  }
+}`;
+
 interface GraphQlError {
   message?: string;
 }
@@ -163,6 +231,24 @@ interface GraphQlError {
 interface GraphQlResponse<T> {
   data?: T;
   errors?: GraphQlError[];
+}
+
+interface RawComment {
+  id: string;
+  author: { login: string } | null;
+  body: string;
+  createdAt: string;
+}
+
+interface CommentConnection {
+  repository?: {
+    issue?: {
+      comments?: {
+        nodes: RawComment[];
+        pageInfo: { hasNextPage: boolean; endCursor?: string | null };
+      };
+    } | null;
+  } | null;
 }
 
 interface RawItemNode {
@@ -182,10 +268,13 @@ interface RawItemNode {
     url?: string;
     state?: "OPEN" | "CLOSED";
     updatedAt?: string;
+    author?: { login?: string } | null;
+    creator?: { login?: string } | null;
     repository?: { nameWithOwner?: string };
     assignees?: { nodes: Array<{ login: string }> };
     comments?: {
-      nodes: Array<{ author: { login: string } | null; body: string; createdAt: string }>;
+      nodes: RawComment[];
+      pageInfo?: { hasNextPage: boolean; endCursor?: string | null };
     };
   };
 }
@@ -234,40 +323,98 @@ export class GhBoardGateway implements BoardGateway {
     }
   >();
 
-  constructor(private readonly ghBin = "gh") {}
+  /**
+   * @param token GitHub token sent as `Authorization: Bearer`. Defaults to
+   * `GITHUB_TOKEN`, so the MCP server reads it from its `env` block.
+   */
+  constructor(private readonly token: string | undefined = process.env.GITHUB_TOKEN) {
+    if (!token) {
+      throw new Error(
+        "GITHUB_TOKEN is required — set it in the MCP server env with repo, project and read:org scopes",
+      );
+    }
+  }
+
+  private async runRest<T>(
+    path: string,
+    method: "GET" | "PATCH" | "PUT",
+    body?: Record<string, unknown>,
+  ): Promise<T | undefined> {
+    let response: Response;
+    try {
+      response = await fetch(new URL(path, GITHUB_REST_URL), {
+        method,
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+          "X-GitHub-Api-Version": "2026-03-10",
+          "User-Agent": "agent-board-mcp",
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "request failed";
+      throw new Error(`GitHub API request failed: ${detail}`);
+    }
+    if (response.status === 401) throw new Error("GitHub token is invalid or expired");
+    if (!response.ok) throw new Error(`GitHub API request failed: HTTP ${response.status}`);
+    if (response.status === 204 || response.status === 205) return undefined;
+    const text = await response.text();
+    if (!text) return undefined;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new Error("GitHub API returned malformed JSON");
+    }
+  }
+
+  private async runGraphQlRaw<T>(
+    query: string,
+    variables: Record<string, unknown>,
+  ): Promise<GraphQlResponse<T>> {
+    let response: Response;
+    try {
+      response = await fetch(GITHUB_GRAPHQL_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          "Content-Type": "application/json",
+          "User-Agent": "agent-board-mcp",
+        },
+        body: JSON.stringify({ query, variables }),
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "request failed";
+      throw new Error(`GitHub API request failed: ${detail}`);
+    }
+
+    if (response.status === 401) {
+      throw new Error("GitHub token is invalid or expired");
+    }
+    const text = await response.text();
+    let parsed: GraphQlResponse<T>;
+    try {
+      parsed = JSON.parse(text) as GraphQlResponse<T>;
+    } catch {
+      if (!response.ok) {
+        throw new Error(`GitHub API request failed: HTTP ${response.status}`);
+      }
+      throw new Error("GitHub API returned malformed JSON");
+    }
+    if (!response.ok && !parsed.errors?.length) {
+      throw new Error(`GitHub API request failed: HTTP ${response.status}`);
+    }
+    return parsed;
+  }
 
   private async runGraphQl<T>(
     query: string,
     variables: Record<string, unknown>,
   ): Promise<T> {
-    const args = ["api", "graphql", "-f", `query=${query}`];
-    for (const [key, value] of Object.entries(variables)) {
-      if (typeof value === "number") {
-        args.push("-F", `${key}=${value}`);
-      } else {
-        args.push("-f", `${key}=${String(value)}`);
-      }
-    }
-
-    let stdout: string;
-    try {
-      const result = await execFileAsync(this.ghBin, args, {
-        timeout: 60_000,
-        maxBuffer: 8 * 1024 * 1024,
-      });
-      stdout = result.stdout;
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : "gh api graphql failed";
-      throw new Error(`GitHub API request failed: ${detail.split("\n")[0]}`);
-    }
-
-    let response: GraphQlResponse<T>;
-    try {
-      response = JSON.parse(stdout) as GraphQlResponse<T>;
-    } catch {
-      throw new Error("GitHub API returned malformed JSON");
-    }
-
+    const response = await this.runGraphQlRaw<T>(query, variables);
     if (response.errors?.length) {
       throw new Error(`GitHub API error: ${errorText(response.errors)}`);
     }
@@ -277,10 +424,56 @@ export class GhBoardGateway implements BoardGateway {
     return response.data;
   }
 
+  /**
+   * Read a repository issue by number. A missing issue, a repository the
+   * authenticated account cannot read, and a GraphQL NOT_FOUND all return
+   * undefined — the caller cannot tell them apart, and must not claim to.
+   */
+  async getIssue(repository: string, number: number): Promise<IssueSummary | undefined> {
+    const [owner, name] = repository.split("/");
+    if (!owner || !name) throw new Error("repository must look like owner/repo");
+    let response: GraphQlResponse<{
+      repository?: { issue?: { number?: number; title?: string; state?: "OPEN" | "CLOSED" } | null } | null;
+    }>;
+    try {
+      response = await this.runGraphQlRaw(ISSUE_QUERY, { owner, name, number });
+    } catch {
+      return undefined;
+    }
+    if (response.errors?.length && !response.data) return undefined;
+    const issue = response.data?.repository?.issue;
+    if (!issue || typeof issue.number !== "number" || typeof issue.title !== "string") return undefined;
+    return {
+      number: issue.number,
+      title: issue.title,
+      state: issue.state === "CLOSED" ? "CLOSED" : "OPEN",
+    };
+  }
+
+  async resolveUser(login: string): Promise<Viewer | undefined> {
+    const trimmed = login.trim();
+    if (!trimmed) throw new Error("login is required");
+    const data = await this.runGraphQl<{ user?: { id?: string; login?: string } | null }>(USER_QUERY, {
+      login: trimmed,
+    });
+    if (!data.user?.id || !data.user.login) return undefined;
+    return { login: data.user.login, id: data.user.id };
+  }
+
+  async assignableUsers(repository: string): Promise<string[]> {
+    const [owner, name] = repository.split("/");
+    if (!owner || !name) throw new Error("repository must look like owner/repo");
+    const data = await this.runGraphQl<{
+      repository?: { assignableUsers?: { nodes?: Array<{ login?: string }> } } | null;
+    }>(ASSIGNABLE_USERS_QUERY, { owner, name });
+    const nodes = data.repository?.assignableUsers?.nodes ?? [];
+    return nodes.map((node) => node.login).filter((login): login is string => Boolean(login));
+  }
+
   async viewer(): Promise<Viewer> {
     const data = await this.runGraphQl<{ viewer?: Viewer }>(VIEWER_QUERY, {});
     if (!data.viewer?.login || !data.viewer.id) {
-      throw new Error("GitHub CLI did not return the authenticated viewer");
+      throw new Error("GitHub API did not return the authenticated viewer");
     }
     return data.viewer;
   }
@@ -295,15 +488,20 @@ export class GhBoardGateway implements BoardGateway {
     const projectNode = raw.fieldValues.nodes.find(
       (value) => value.field?.name === "Project" && typeof value.name === "string",
     );
+    const priorityNode = raw.fieldValues.nodes.find(
+      (value) => value.field?.name === "Priority" && typeof value.name === "string",
+    );
     const assignees = raw.content.assignees?.nodes.map((node) => node.login) ?? [];
     const comments: Comment[] =
       raw.content.comments?.nodes.map((node) => ({
+        id: node.id,
         author: node.author?.login ?? "ghost",
         body: node.body,
         createdAt: node.createdAt,
       })) ?? [];
 
     const repository = raw.content.repository?.nameWithOwner;
+    const author = raw.content.author?.login ?? raw.content.creator?.login ?? null;
 
     return {
       itemId: raw.id,
@@ -313,10 +511,12 @@ export class GhBoardGateway implements BoardGateway {
       ...(raw.content.number !== undefined ? { number: raw.content.number } : {}),
       title: raw.content.title ?? "",
       body: raw.content.body ?? "",
+      author,
       ...(raw.content.url !== undefined ? { url: raw.content.url } : {}),
       ...(raw.content.state !== undefined ? { state: raw.content.state } : {}),
       status: (statusNode?.name as BoardItem["status"]) ?? null,
       project: projectNode?.name ?? null,
+      priority: priorityNode?.name ?? null,
       assignees,
       updatedAt: raw.content.updatedAt ?? "",
       comments,
@@ -351,6 +551,30 @@ export class GhBoardGateway implements BoardGateway {
     return items;
   }
 
+  private async allComments(repository: string, number: number): Promise<Comment[]> {
+    const [owner, name] = repository.split("/");
+    if (!owner || !name) throw new Error("repository must look like owner/repo");
+    const comments: Comment[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const data: CommentConnection = await this.runGraphQl<CommentConnection>(
+        COMMENTS_QUERY,
+        { owner, name, number, cursor },
+      );
+      const page = data.repository?.issue?.comments;
+      if (!page) throw new Error(`could not read comments for ${repository}#${number}`);
+      comments.push(...page.nodes.map((node: RawComment) => ({
+        id: node.id,
+        author: node.author?.login ?? "ghost",
+        body: node.body,
+        createdAt: node.createdAt,
+      })));
+      if (!page.pageInfo.hasNextPage) return comments;
+      if (!page.pageInfo.endCursor) throw new Error("GitHub returned hasNextPage without an endCursor");
+      cursor = page.pageInfo.endCursor;
+    }
+  }
+
   async getItem(board: BoardTarget, ref: CardRef): Promise<BoardItem | undefined> {
     const matches = (await this.listProjectItems(board)).filter(
       (item) =>
@@ -362,7 +586,67 @@ export class GhBoardGateway implements BoardGateway {
     if (matches.length > 1) {
       throw new Error(`card ${ref.repository}#${ref.number} appears more than once on the board`);
     }
-    return matches[0];
+    const item = matches[0]!;
+    const content = await this.runGraphQl<{ node?: { body?: string } | null }>(
+      ISSUE_CONTENT_QUERY,
+      { id: item.contentId },
+    );
+    item.body = content.node?.body ?? "";
+    item.comments = await this.allComments(ref.repository, ref.number);
+    return item;
+  }
+
+  async listNotifications(repository: string): Promise<BoardNotification[]> {
+    const [owner, name] = repository.split("/");
+    if (!owner || !name) throw new Error("repository must look like owner/repo");
+    const notifications: BoardNotification[] = [];
+    for (let page = 1; ; page += 1) {
+      const rows = await this.runRest<Array<{
+        id: string;
+        repository: { full_name: string };
+        subject: { title: string; type: string; url: string | null };
+        reason: string;
+        updated_at: string;
+      }>>(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/notifications?all=false&per_page=100&page=${page}`, "GET");
+      if (!rows) return notifications;
+      for (const row of rows) {
+        notifications.push({
+          threadId: row.id,
+          repository: row.repository.full_name,
+          title: row.subject.title,
+          subjectType: row.subject.type,
+          reason: row.reason,
+          url: row.subject.url,
+          updatedAt: row.updated_at,
+        });
+      }
+      if (rows.length < 100) return notifications;
+    }
+  }
+
+  async markNotificationRead(repository: string, threadId: string): Promise<void> {
+    if (!/^\d+$/.test(threadId)) throw new Error("thread_id must be a positive integer string");
+    const thread = await this.runRest<{ repository?: { full_name?: string }; unread?: boolean }>(
+      `/notifications/threads/${threadId}`,
+      "GET",
+    );
+    if (thread?.repository?.full_name !== repository) {
+      throw new Error(`notification thread ${threadId} is not visible in ${repository}`);
+    }
+    if (thread.unread === false) return;
+    await this.runRest(`/notifications/threads/${threadId}`, "PATCH");
+  }
+
+  async watchRepository(repository: string): Promise<{ repository: string; subscribed: true }> {
+    const [owner, name] = repository.split("/");
+    if (!owner || !name) throw new Error("repository must look like owner/repo");
+    const result = await this.runRest<{ subscribed?: boolean }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/subscription`,
+      "PUT",
+      { subscribed: true, ignored: false },
+    );
+    if (result?.subscribed !== true) throw new Error("GitHub did not confirm the repository subscription");
+    return { repository, subscribed: true };
   }
 
   private async projectMeta(board: BoardTarget): Promise<{
@@ -446,13 +730,28 @@ export class GhBoardGateway implements BoardGateway {
 
   async createDraftOnBoard(board: BoardTarget, input: NewDraftCard): Promise<CreatedCard> {
     const meta = await this.projectMeta(board);
-    const created = await this.runGraphQl<{ addProjectV2DraftIssue?: { projectV2Item?: { id?: string } } }>(
-      CREATE_DRAFT_MUTATION,
-      { projectId: meta.projectId, title: input.title, body: input.body },
-    );
-    const itemId = created.addProjectV2DraftIssue?.projectV2Item?.id;
+    const created = await this.runGraphQl<{
+      addProjectV2DraftIssue?: {
+        projectItem?: { id?: string; content?: { id?: string } };
+      };
+    }>(CREATE_DRAFT_MUTATION, {
+      projectId: meta.projectId,
+      title: input.title,
+      body: input.body,
+      assigneeIds: input.assigneeIds ?? [],
+    });
+    const item = created.addProjectV2DraftIssue?.projectItem;
+    const itemId = item?.id;
     if (!itemId) throw new Error("GitHub did not create the draft item");
-    return { itemId, contentId: itemId };
+    const contentId = item.content?.id ?? itemId;
+    return { itemId, contentId };
+  }
+
+  async projectOptions(board: BoardTarget): Promise<string[]> {
+    const meta = await this.projectMeta(board);
+    const spec = meta.singleSelectFields.get("Project");
+    if (!spec) throw new Error("Project has no Project field");
+    return [...spec.options.keys()];
   }
 
   async setFieldValue(board: BoardTarget, item: BoardItem, field: "Project" | "Priority" | "Status", value: string): Promise<void> {
@@ -473,18 +772,27 @@ export class GhBoardGateway implements BoardGateway {
     });
   }
 
-  async assignIssue(contentId: string, userLogins: string[]): Promise<void> {
-    if (!userLogins.length) return;
+  /** Resolve GitHub logins to user node IDs, failing on any unknown login. */
+  private async userIds(userLogins: string[]): Promise<string[]> {
     const assigneeIds: string[] = [];
     for (const login of userLogins) {
       const data = await this.runGraphQl<{ user?: { id?: string } }>(USER_QUERY, { login });
       if (!data.user?.id) throw new Error(`GitHub user ${login} was not found`);
       assigneeIds.push(data.user.id);
     }
+    return assigneeIds;
+  }
+
+  async assignIssue(contentId: string, userLogins: string[]): Promise<void> {
+    if (!userLogins.length) return;
+    const assigneeIds = await this.userIds(userLogins);
     await this.runGraphQl(
       `mutation($assignableId: ID!, $assigneeIds: [ID!]!) {
         addAssigneesToAssignable(input: { assignableId: $assignableId, assigneeIds: $assigneeIds }) {
-          assignable { id }
+          assignable {
+            ... on Issue { id }
+            ... on PullRequest { id }
+          }
         }
       }`,
       { assignableId: contentId, assigneeIds },
@@ -493,6 +801,37 @@ export class GhBoardGateway implements BoardGateway {
 
   async updateDraftAssignees(item: BoardItem, userLogins: string[]): Promise<void> {
     if (item.type !== "DRAFT_ISSUE" || !item.contentId) throw new Error("only a draft item can be assigned");
+    const assigneeIds = await this.userIds(userLogins);
+    await this.runGraphQl(
+      `mutation($draftId: ID!, $assigneeIds: [ID!]) {
+        updateProjectV2DraftIssue(input: { draftIssueId: $draftId, assigneeIds: $assigneeIds }) {
+          draftIssue { id }
+        }
+      }`,
+      { draftId: item.contentId, assigneeIds },
+    );
+  }
+
+  async replaceAssignees(item: BoardItem, userLogins: string[]): Promise<void> {
+    if (item.type === "DRAFT_ISSUE") {
+      await this.updateDraftAssignees(item, userLogins);
+      return;
+    }
+    if (!item.contentId) throw new Error("card has no assignable content id");
+    const current = await this.userIds(item.assignees);
+    if (current.length > 0) {
+      await this.runGraphQl(
+        `mutation($assignableId: ID!, $assigneeIds: [ID!]!) {
+          removeAssigneesFromAssignable(input: { assignableId: $assignableId, assigneeIds: $assigneeIds }) {
+            assignable {
+              ... on Issue { id }
+              ... on PullRequest { id }
+            }
+          }
+        }`,
+        { assignableId: item.contentId, assigneeIds: current },
+      );
+    }
     await this.assignIssue(item.contentId, userLogins);
   }
 
@@ -502,6 +841,10 @@ export class GhBoardGateway implements BoardGateway {
       subjectId: item.contentId,
       body,
     });
+  }
+
+  async updateComment(commentId: string, body: string): Promise<void> {
+    await this.runGraphQl(UPDATE_COMMENT_MUTATION, { id: commentId, body });
   }
 
   async closeIssue(item: BoardItem, reason: "completed" | "not planned"): Promise<void> {
@@ -521,6 +864,37 @@ export class GhBoardGateway implements BoardGateway {
       draftId: item.contentId,
       body,
     });
+  }
+
+  async updateIssueBody(item: BoardItem, body: string): Promise<void> {
+    if (item.type !== "ISSUE" || !item.contentId) {
+      throw new Error("only an issue-backed card can have its body updated");
+    }
+    await this.runGraphQl(ISSUE_BODY_MUTATION, {
+      issueId: item.contentId,
+      body,
+    });
+  }
+
+  async deleteBoardItem(board: BoardTarget, itemId: string): Promise<void> {
+    const meta = await this.projectMeta(board);
+    const deleted = await this.runGraphQl<{ deleteProjectV2Item?: { deletedItemId?: string } }>(
+      DELETE_BOARD_ITEM_MUTATION,
+      { projectId: meta.projectId, itemId },
+    );
+    if (!deleted.deleteProjectV2Item?.deletedItemId) {
+      throw new Error("GitHub did not remove the board item");
+    }
+  }
+
+  async deleteIssue(contentId: string): Promise<void> {
+    const deleted = await this.runGraphQl<{ deleteIssue?: { repository?: { nameWithOwner?: string } } }>(
+      DELETE_ISSUE_MUTATION,
+      { issueId: contentId },
+    );
+    if (!deleted.deleteIssue?.repository?.nameWithOwner) {
+      throw new Error("GitHub did not delete the issue");
+    }
   }
 
   async getPullRequest(url: string): Promise<PullRequest> {
@@ -568,5 +942,78 @@ export class GhBoardGateway implements BoardGateway {
       baseRefName: pr.baseRefName,
       headRefName: pr.headRefName,
     };
+  }
+
+  async createPullRequest(input: {
+    repository: string;
+    head: string;
+    base: string;
+    title: string;
+    body: string;
+  }): Promise<string> {
+    const [owner, name] = input.repository.split("/");
+    if (!owner || !name) throw new Error("repository must look like owner/repo");
+    const repoData = await this.runGraphQl<{ repository?: { id?: string } }>(REPOSITORY_QUERY, { owner, name });
+    if (!repoData.repository?.id) throw new Error(`Repository ${input.repository} is not accessible`);
+    const created = await this.runGraphQl<{
+      createPullRequest?: { pullRequest?: { url?: string; number?: number } };
+    }>(
+      `mutation($repositoryId: ID!, $headRefName: String!, $baseRefName: String!, $title: String!, $body: String!) {
+        createPullRequest(input: {
+          repositoryId: $repositoryId,
+          headRefName: $headRefName,
+          baseRefName: $baseRefName,
+          title: $title,
+          body: $body
+        }) {
+          pullRequest { url number }
+        }
+      }`,
+      {
+        repositoryId: repoData.repository.id,
+        headRefName: input.head,
+        baseRefName: input.base,
+        title: input.title,
+        body: input.body,
+      },
+    );
+    const url = created.createPullRequest?.pullRequest?.url;
+    if (!url) throw new Error("GitHub did not create the pull request");
+    return url;
+  }
+
+  async mergePullRequest(
+    url: string,
+    method: "merge" | "squash" | "rebase",
+  ): Promise<PullRequest> {
+    const ref = parsePullRequestUrl(url);
+    const [owner, name] = ref.repository.split("/");
+    await this.runGraphQl(
+      `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
+        mergePullRequest(input: { pullRequestId: $pullRequestId, mergeMethod: $mergeMethod }) {
+          pullRequest { id merged }
+        }
+      }`,
+      { pullRequestId: await this.pullRequestId(owner!, name!, ref.number), mergeMethod: method.toUpperCase() },
+    );
+    const after = await this.getPullRequest(url);
+    if (!after.merged) {
+      throw new Error(`pull request ${url} did not merge`);
+    }
+    return after;
+  }
+
+  private async pullRequestId(owner: string, name: string, number: number): Promise<string> {
+    const data = await this.runGraphQl<{
+      repository?: { pullRequest?: { id?: string } };
+    }>(
+      `query($owner: String!, $name: String!, $number: Int!) {
+        repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } }
+      }`,
+      { owner, name, number },
+    );
+    const id = data.repository?.pullRequest?.id;
+    if (!id) throw new Error(`Pull request #${number} was not found or is not accessible`);
+    return id;
   }
 }

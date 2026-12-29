@@ -2,121 +2,260 @@
 
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const buildEntry = resolve(root, "build/index.js");
-const defaultMcpFile = resolve(
-  process.env.HOME || process.env.USERPROFILE || "",
-  ".config/Code/User/mcp.json",
-);
-const args = process.argv.slice(2);
-
-function fail(message) {
-  console.error(`agent-board-mcp install: ${message}`);
-  process.exit(1);
+function usage() {
+  return "node scripts/install.mjs --role developer --harness copilot|claude --entry <absolute build/index.js> --launcher <absolute private launcher> [--check|--uninstall] [--org <org>] [--project-number <number>]";
 }
 
-function parseArgs(argv) {
-  const result = {
-    org: undefined,
-    projectNumber: undefined,
-    mcpFile: defaultMcpFile,
-  };
+export function parseArgs(argv, env = process.env) {
+  const options = { env };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    const next = argv[index + 1];
-    if (arg === "--org") result.org = next;
-    else if (arg === "--project-number") result.projectNumber = next;
-    else if (arg === "--mcp-file") result.mcpFile = resolve(next);
-    else if (arg === "--help" || arg === "-h") {
-      console.log(
-        `Usage: npm run install:mcp -- [--org <org>] [--project-number <number>]\n\nInstalls two role-bound MCP servers: agent-board-developer and agent-board-devops.\nEach lists only its role\'s tools. Board and project are passed per tool call.\nOptional: --mcp-file <path> (default: ${defaultMcpFile})`,
-      );
-      process.exit(0);
-    } else fail(`unknown argument: ${arg}`);
-    if (arg !== "--help" && arg !== "-h") index += 1;
-  }
-  if (result.org !== undefined && !result.org.trim())
-    fail("--org cannot be empty");
-  if (
-    result.projectNumber !== undefined &&
-    !/^[1-9][0-9]*$/.test(result.projectNumber)
-  )
-    fail("--project-number must be a positive integer");
-  return result;
-}
-
-function ensureBuilt() {
-  if (existsSync(buildEntry)) return;
-  execFileSync(
-    process.platform === "win32" ? "npm.cmd" : "npm",
-    ["run", "build"],
-    { cwd: root, stdio: "inherit" },
-  );
-  if (!existsSync(buildEntry)) fail("build/index.js was not produced");
-  chmodSync(buildEntry, 0o755);
-}
-
-function install(options) {
-  ensureBuilt();
-  let current = { servers: {}, inputs: [] };
-  if (existsSync(options.mcpFile)) {
-    try {
-      current = JSON.parse(readFileSync(options.mcpFile, "utf8"));
-    } catch {
-      fail(`could not parse ${options.mcpFile}; fix the JSON and retry`);
+    if (arg === "--help" || arg === "-h") {
+      options.help = true;
+      continue;
     }
+    if (
+      arg === "--check" ||
+      arg === "--uninstall" ||
+      arg === "--allow-pending" ||
+      arg === "--install"
+    ) {
+      options[
+        arg.slice(2).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())
+      ] = true;
+      continue;
+    }
+    const value = argv[++index];
+    if (!value) throw new Error(`missing value for ${arg}`);
+    if (arg === "--role") options.role = value;
+    else if (arg === "--harness") options.harness = value;
+    else if (arg === "--entry") options.entry = value;
+    else if (arg === "--launcher") options.launcher = value;
+    else if (arg === "--org") options.org = value;
+    else if (arg === "--project-number") options.projectNumber = value;
+    else throw new Error(`unknown argument: ${arg}`);
   }
-  if (!current || typeof current !== "object" || Array.isArray(current)) {
-    fail(`${options.mcpFile} must contain a JSON object`);
+  if (options.help) return options;
+  if (options.role !== "developer")
+    throw new Error("--role developer is required");
+  if (!["copilot", "claude"].includes(options.harness))
+    throw new Error("--harness copilot|claude is required");
+  if (!isAbsolute(options.entry ?? ""))
+    throw new Error("--entry must be an absolute path");
+  if (!isAbsolute(options.launcher ?? ""))
+    throw new Error("--launcher must be an absolute path");
+  if (options.check && options.uninstall)
+    throw new Error("--check and --uninstall cannot be combined");
+  if (
+    options.projectNumber !== undefined &&
+    !/^[1-9][0-9]*$/.test(options.projectNumber)
+  ) {
+    throw new Error("--project-number must be a positive integer");
+  }
+  return options;
+}
+
+export function serverEntry(options) {
+  const env = {
+    AGENT_BOARD_ROLE: "developer",
+  };
+  if (options.org?.trim()) env.AGENT_BOARD_ORG = options.org.trim();
+  if (options.projectNumber)
+    env.AGENT_BOARD_PROJECT_NUMBER = options.projectNumber;
+  return {
+    type: "stdio",
+    command: options.launcher,
+    args: [process.execPath, options.entry],
+    env,
+  };
+}
+
+function copilotFile(env) {
+  const home = env.HOME || env.USERPROFILE;
+  if (!home) throw new Error("HOME is required");
+  const root = env.COPILOT_HOME || resolve(home, ".copilot");
+  return resolve(root, "mcp-config.json");
+}
+
+function readConfig(path) {
+  if (!existsSync(path)) return {};
+  let value;
+  try {
+    value = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    throw new Error(`could not parse ${path}; fix the JSON and retry`);
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${path} must contain a JSON object`);
   }
   if (
-    !current.servers ||
-    typeof current.servers !== "object" ||
-    Array.isArray(current.servers)
+    value.mcpServers !== undefined &&
+    (!value.mcpServers ||
+      typeof value.mcpServers !== "object" ||
+      Array.isArray(value.mcpServers))
   ) {
-    current.servers = {};
+    throw new Error(`${path} mcpServers must be an object`);
   }
-  // The single-server entry from the per-call-role attempt is no longer used.
-  delete current.servers["agent-board"];
-  for (const role of ["developer", "devops"]) {
-    const env = { AGENT_BOARD_ROLE: role };
-    if (options.org) env.AGENT_BOARD_ORG = options.org;
-    if (options.projectNumber)
-      env.AGENT_BOARD_PROJECT_NUMBER = options.projectNumber;
-    current.servers[`agent-board-${role}`] = {
-      type: "stdio",
-      command: "node",
-      args: [buildEntry],
-      env,
-    };
-  }
-  mkdirSync(dirname(options.mcpFile), { recursive: true });
-  const temporary = `${options.mcpFile}.tmp-${process.pid}`;
-  writeFileSync(temporary, `${JSON.stringify(current, null, 2)}\n`, {
+  return value;
+}
+
+function writeConfig(path, config) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.tmp-${process.pid}`;
+  writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, {
     mode: 0o600,
   });
-  renameSync(temporary, options.mcpFile);
-  console.log(
-    `installed agent-board-developer and agent-board-devops into ${options.mcpFile}`,
-  );
-  if (options.org && options.projectNumber) {
-    console.log(`  default board: ${options.org}/${options.projectNumber}`);
-  } else {
-    console.log(
-      "  default board: none — pass org and project_number on each tool call",
-    );
-  }
-  console.log(`  server: node ${buildEntry}`);
+  renameSync(temporary, path);
 }
 
-install(parseArgs(args));
+function claude(options, args) {
+  const env = { ...options.env };
+  // An isolated --home must not accidentally write the real Claude profile.
+  if (!env.CLAUDE_CONFIG_DIR)
+    env.CLAUDE_CONFIG_DIR = resolve(
+      env.HOME || env.USERPROFILE || "",
+      ".claude",
+    );
+  return execFileSync(env.CLAUDE_CLI || "claude", args, {
+    env,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function claudeEntry(options) {
+  const result = claude(options, ["mcp", "get", "agent-board-developer"]);
+  if (
+    !/agent-board-developer/.test(result) ||
+    !result.includes(options.entry)
+  ) {
+    throw new Error(
+      "Claude did not return the expected agent-board-developer registration",
+    );
+  }
+  return serverEntry(options);
+}
+
+function existingCopilotEntry(path) {
+  return readConfig(path).mcpServers?.["agent-board-developer"];
+}
+
+function assertManagedEntry(options) {
+  if (
+    !options.allowPending &&
+    (!existsSync(options.entry) || !statSync(options.entry).isFile())
+  ) {
+    throw new Error(`managed MCP entry does not exist: ${options.entry}`);
+  }
+  if (!existsSync(options.launcher) || !statSync(options.launcher).isFile()) {
+    throw new Error(`private MCP launcher does not exist: ${options.launcher}`);
+  }
+}
+
+export function install(options) {
+  assertManagedEntry(options);
+  if (options.harness === "claude") {
+    claude(options, [
+      "mcp",
+      "add-json",
+      "--scope",
+      "user",
+      "agent-board-developer",
+      JSON.stringify(serverEntry(options)),
+    ]);
+    return claudeEntry(options);
+  }
+  const path = copilotFile(options.env);
+  const config = readConfig(path);
+  config.mcpServers ??= {};
+  if (config.mcpServers["agent-board-developer"] !== undefined) {
+    if (
+      JSON.stringify(config.mcpServers["agent-board-developer"]) !==
+      JSON.stringify(serverEntry(options))
+    ) {
+      throw new Error(
+        "agent-board-developer is already configured or locally modified; use the managed update procedure",
+      );
+    }
+    return serverEntry(options);
+  }
+  config.mcpServers["agent-board-developer"] = serverEntry(options);
+  writeConfig(path, config);
+  return serverEntry(options);
+}
+
+export function check(options) {
+  assertManagedEntry(options);
+  if (options.harness === "claude") return claudeEntry(options);
+  const path = copilotFile(options.env);
+  const actual = readConfig(path).mcpServers?.["agent-board-developer"];
+  if (JSON.stringify(actual) !== JSON.stringify(serverEntry(options))) {
+    throw new Error(
+      `agent-board-developer differs from its managed configuration in ${path}`,
+    );
+  }
+  return serverEntry(options);
+}
+
+export function uninstall(options) {
+  if (options.harness === "claude") {
+    claudeEntry(options);
+    claude(options, [
+      "mcp",
+      "remove",
+      "--scope",
+      "user",
+      "agent-board-developer",
+    ]);
+    return;
+  }
+  const path = copilotFile(options.env);
+  const config = readConfig(path);
+  const actual = config.mcpServers?.["agent-board-developer"];
+  if (actual === undefined) return;
+  if (JSON.stringify(actual) !== JSON.stringify(serverEntry(options))) {
+    throw new Error(
+      "modified agent-board-developer configuration will not be removed",
+    );
+  }
+  delete config.mcpServers["agent-board-developer"];
+  writeConfig(path, config);
+}
+
+export function main(argv = process.argv.slice(2), env = process.env) {
+  const options = parseArgs(argv, env);
+  if (options.help) {
+    console.log(usage());
+    return;
+  }
+  if (options.check) check(options);
+  else if (options.uninstall) uninstall(options);
+  else install(options);
+  console.log(
+    `ok role=developer harness=${options.harness} server=agent-board-developer`,
+  );
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+) {
+  try {
+    main();
+  } catch (error) {
+    console.error(
+      `agent-board-mcp install: ${error instanceof Error ? error.message : "failed"}`,
+    );
+    process.exitCode = 1;
+  }
+}
