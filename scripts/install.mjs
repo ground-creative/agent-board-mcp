@@ -108,7 +108,9 @@ function readConfig(path) {
   for (const key of ["mcpServers", "servers"]) {
     if (
       value[key] !== undefined &&
-      (!value[key] || typeof value[key] !== "object" || Array.isArray(value[key]))
+      (!value[key] ||
+        typeof value[key] !== "object" ||
+        Array.isArray(value[key]))
     ) {
       throw new Error(`${path} ${key} must be an object`);
     }
