@@ -234,17 +234,31 @@ python3 install.py --role developer --harness claude
 ```
 
 Run one per harness used. Node 22.12+ and npm are required. Copilot registration
-uses native `${COPILOT_HOME:-~/.copilot}/mcp-config.json` with `mcpServers`;
-Claude registration uses `claude mcp add-json --scope user`. Only
-`agent-board-developer` is installed by this Developer package; unrelated/DevOps
-entries are preserved.
+is written to both native `${COPILOT_HOME:-~/.copilot}/mcp-config.json`
+(`mcpServers`) and VS Code's `${XDG_CONFIG_HOME:-~/.config}/Code/User/mcp.json`
+(`servers`), preserving unrelated entries. Claude registration uses
+`claude mcp add-json --scope user`, which writes Claude's default
+`$HOME/.claude.json`; the installer does not set `CLAUDE_CONFIG_DIR`, so a normal
+`claude` session sees the server. Only `agent-board-developer` is installed by
+this Developer package; unrelated/DevOps entries are preserved.
+
+Older builds set `CLAUDE_CONFIG_DIR=$HOME/.claude`, which wrote a stale
+`~/.claude/.claude.json` entry that `claude` never reads. If a machine has that
+file and `claude mcp list` is empty, remove the stale `agent-board-developer`
+entry from `~/.claude/.claude.json` (or delete that file when it holds nothing
+else) and re-run the Claude install.
+
+If `claude mcp list` is empty after an install, run the Claude harness install
+again: a missing registration is repaired instead of failing the strict check.
 
 The token is a limited-expiry classic PAT with `repo`, `project`, and `read:org`,
-plus the required account/repository/organization access. The role installer asks
-for it once in the local terminal, with hidden typing, and stores it in a private
-user-only credential file. A protected launcher supplies it to the server; no token
-or token environment reference is stored in MCP configuration. Never put a token
-in chat, a command argument or source. Git SSH authentication remains separate.
+plus the required account/repository/organization access. Component installation
+never prompts for it: it creates the protected launcher and reports credential
+setup as pending. The Operator runs the installed helper's `--credentials`
+command in their own terminal, which stores the token in a private user-only
+credential file. A protected launcher supplies it to the server; no token or
+token environment reference is stored in MCP configuration. Never put a token in
+chat, a command argument or source. Git SSH authentication remains separate.
 
 The role installer exposes the server through `agent-board-developer/*` for
 Copilot and `mcp__agent-board-developer__*` for Claude; the process itself

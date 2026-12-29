@@ -92,9 +92,12 @@ describe("managed MCP installer", () => {
 const file = ${JSON.stringify(join(root, "calls.json"))};
 const args = process.argv.slice(2);
 const calls = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
-calls.push(args);
+calls.push({ args, claudeConfigDir: process.env.CLAUDE_CONFIG_DIR ?? null });
 writeFileSync(file, JSON.stringify(calls));
-if (args[1] === "get") console.log("agent-board-developer: ${entry}");
+if (args[1] === "get") {
+  if (calls.some(c => c.args[1] === "add-json")) console.log("agent-board-developer: ${entry}");
+  else process.exit(1);
+}
 `);
     const shim = join(root, "claude");
     writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} "$@"\n`, { mode: 0o755 });
@@ -105,11 +108,79 @@ if (args[1] === "get") console.log("agent-board-developer: ${entry}");
 
     install(opts);
     const calls = JSON.parse(readFileSync(join(root, "calls.json"), "utf8"));
-    const args = calls[0];
+    const record = calls.find((c: { args: string[] }) => c.args[1] === "add-json");
+    expect(record).toBeDefined();
+    const args = record.args;
     expect(args.slice(0, 5)).toEqual(["mcp", "add-json", "--scope", "user", "agent-board-developer"]);
     expect(JSON.parse(args[5])).toEqual(serverEntry(opts));
     expect(args.join(" ")).not.toContain("TOKEN");
+    // Must not override Claude's default config location ($HOME/.claude.json).
+    expect(record.claudeConfigDir).toBeNull();
     expect(opts.env.CLAUDE_CONFIG_DIR).toBeUndefined();
+  });
+
+  it("repairs a missing Claude registration instead of failing", () => {
+    const root = home();
+    const entry = join(root, "managed", "index.js");
+    mkdirSync(join(root, "managed"), { recursive: true });
+    writeFileSync(entry, "// test");
+    const copilotOptions = options(root);
+    writeFileSync(copilotOptions.launcher, "// test");
+    const cli = join(root, "fake-claude.mjs");
+    // First `mcp get` fails (not registered); after add-json it succeeds.
+    writeFileSync(cli, `import { readFileSync, writeFileSync, existsSync } from "node:fs";
+const file = ${JSON.stringify(join(root, "calls.json"))};
+const args = process.argv.slice(2);
+const calls = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+calls.push(args);
+writeFileSync(file, JSON.stringify(calls));
+if (args[1] === "get") {
+  if (calls.some(c => c[1] === "add-json")) console.log("agent-board-developer: ${entry}");
+  else process.exit(1);
+}
+`);
+    const shim = join(root, "claude");
+    writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} "$@"\n`, { mode: 0o755 });
+    const opts = parseArgs([
+      "--role", "developer", "--harness", "claude", "--entry", entry,
+      "--launcher", copilotOptions.launcher,
+    ], { HOME: root, CLAUDE_CLI: shim, PATH: process.env.PATH });
+
+    expect(() => install(opts)).not.toThrow();
+    const calls = JSON.parse(readFileSync(join(root, "calls.json"), "utf8"));
+    expect(calls.some((c: string[]) => c[1] === "add-json")).toBe(true);
+  });
+
+  it("preserves an explicitly set CLAUDE_CONFIG_DIR for Claude", () => {
+    const root = home();
+    const entry = join(root, "managed", "index.js");
+    mkdirSync(join(root, "managed"), { recursive: true });
+    writeFileSync(entry, "// test");
+    const copilotOptions = options(root);
+    writeFileSync(copilotOptions.launcher, "// test");
+    const cli = join(root, "fake-claude.mjs");
+    writeFileSync(cli, `import { readFileSync, writeFileSync, existsSync } from "node:fs";
+const file = ${JSON.stringify(join(root, "calls.json"))};
+const args = process.argv.slice(2);
+const calls = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+calls.push({ args, claudeConfigDir: process.env.CLAUDE_CONFIG_DIR ?? null });
+writeFileSync(file, JSON.stringify(calls));
+if (args[1] === "get") {
+  if (calls.some(c => c.args[1] === "add-json")) console.log("agent-board-developer: ${entry}");
+  else process.exit(1);
+}
+`);
+    const shim = join(root, "claude");
+    writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} "$@"\n`, { mode: 0o755 });
+    const custom = join(root, "custom-claude");
+    const opts = parseArgs([
+      "--role", "developer", "--harness", "claude", "--entry", entry,
+      "--launcher", copilotOptions.launcher,
+    ], { HOME: root, CLAUDE_CLI: shim, CLAUDE_CONFIG_DIR: custom, PATH: process.env.PATH });
+
+    install(opts);
+    const calls = JSON.parse(readFileSync(join(root, "calls.json"), "utf8"));
+    expect(calls[0].claudeConfigDir).toBe(custom);
   });
 
   it("refuses to remove a locally modified entry", () => {

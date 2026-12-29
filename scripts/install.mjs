@@ -128,13 +128,10 @@ function writeConfig(path, config) {
 }
 
 function claude(options, args) {
+  // Use Claude's own default config location ($HOME/.claude.json). Setting
+  // CLAUDE_CONFIG_DIR moves it to $HOME/.claude/.claude.json, which a normal
+  // `claude` session never reads. An isolated --home already redirects HOME.
   const env = { ...options.env };
-  // An isolated --home must not accidentally write the real Claude profile.
-  if (!env.CLAUDE_CONFIG_DIR)
-    env.CLAUDE_CONFIG_DIR = resolve(
-      env.HOME || env.USERPROFILE || "",
-      ".claude",
-    );
   const executable = env.CLAUDE_CLI || "claude";
   try {
     return execFileSync(executable, args, {
@@ -188,18 +185,32 @@ function assertManagedEntry(options) {
 
 export function install(options) {
   assertManagedEntry(options);
+  const entry = serverEntry(options);
   if (options.harness === "claude") {
+    let existing = "";
+    try {
+      existing = claude(options, ["mcp", "get", "agent-board-developer"]);
+    } catch {
+      existing = "";
+    }
+    if (/agent-board-developer/.test(existing)) {
+      if (!existing.includes(options.entry)) {
+        throw new Error(
+          "agent-board-developer is already configured or locally modified; use the managed update procedure",
+        );
+      }
+      return entry;
+    }
     claude(options, [
       "mcp",
       "add-json",
       "--scope",
       "user",
       "agent-board-developer",
-      JSON.stringify(serverEntry(options)),
+      JSON.stringify(entry),
     ]);
     return claudeEntry(options);
   }
-  const entry = serverEntry(options);
   for (const { path, key } of copilotTargets(options)) {
     const config = readConfig(path);
     config[key] ??= {};
@@ -235,7 +246,21 @@ export function check(options) {
 
 export function uninstall(options) {
   if (options.harness === "claude") {
-    claudeEntry(options);
+    let existing = "";
+    try {
+      existing = claude(options, ["mcp", "get", "agent-board-developer"]);
+    } catch {
+      existing = "";
+    }
+    if (!/agent-board-developer/.test(existing)) {
+      // Nothing registered: uninstall is already complete.
+      return;
+    }
+    if (!existing.includes(options.entry)) {
+      throw new Error(
+        "agent-board-developer is already configured or locally modified; use the managed update procedure",
+      );
+    }
     claude(options, [
       "mcp",
       "remove",
