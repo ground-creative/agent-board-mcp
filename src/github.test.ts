@@ -440,6 +440,48 @@ describe("GhBoardGateway GraphQL documents", () => {
       expect(items[1]?.author).toBe("devops-account");
     });
   });
+
+  it("selects and returns the body of draft items", () => {
+    const calls: string[] = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { query: string };
+      calls.push(body.query);
+      return new Response(
+        JSON.stringify({
+          data: {
+            organization: {
+              projectV2: {
+                items: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: [
+                    {
+                      id: "PVTI_1",
+                      type: "DRAFT_ISSUE",
+                      fieldValues: { nodes: [] },
+                      content: {
+                        id: "DI_1",
+                        title: "[devops scratchpad] Project",
+                        body: "### Card #9\n- [ ] item",
+                        creator: { login: "devops-account" },
+                        assignees: { nodes: [] },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const g = new GhBoardGateway("test-token");
+    return g.listProjectItems({ org: "o", projectNumber: 1 }).then((items) => {
+      expect(calls[0]).toMatch(/DraftIssue \{[^}]*\bbody\b/);
+      expect(items[0]?.body).toBe("### Card #9\n- [ ] item");
+    });
+  });
 });
 
 describe("GhBoardGateway notifications REST API", () => {

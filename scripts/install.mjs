@@ -159,9 +159,7 @@ function claudeEntry(options) {
   const name = serverName(options.role);
   const result = claude(options, ["mcp", "get", name]);
   if (!result.includes(name) || !result.includes(options.entry)) {
-    throw new Error(
-      `Claude did not return the expected ${name} registration`,
-    );
+    throw new Error(`Claude did not return the expected ${name} registration`);
   }
   return serverEntry(options);
 }

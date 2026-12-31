@@ -49,6 +49,7 @@ query($cursor: String, $org: String!, $projectNumber: Int!) {
             ... on DraftIssue {
               id
               title
+              body
               updatedAt
               creator { login }
               assignees(first: 10) { nodes { login } }
