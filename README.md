@@ -224,29 +224,32 @@ is retained when cleanup fails; do not assume no partial item survived.
 
 ## Install
 
-Use the Developer role installer for a complete role + private skill + MCP
-installation. It resolves the configured source to an immutable commit, builds a
-managed private runtime and records version/integrity metadata:
+Use the role installer for a complete role + private skill + MCP installation
+(`developer` or `devops`). It resolves the configured source to an immutable
+commit, builds a managed private runtime and records version/integrity metadata:
 
 ```bash
 python3 install.py --role developer --harness copilot
 python3 install.py --role developer --harness claude
+python3 install.py --role devops --harness copilot
+python3 install.py --role devops --harness claude
 ```
 
-Run one per harness used. Node 22.12+ and npm are required. Copilot registration
-is written to both native `${COPILOT_HOME:-~/.copilot}/mcp-config.json`
+Run one per role and harness used. Node 22.12+ and npm are required. Copilot
+registration is written to both native `${COPILOT_HOME:-~/.copilot}/mcp-config.json`
 (`mcpServers`) and VS Code's `${XDG_CONFIG_HOME:-~/.config}/Code/User/mcp.json`
 (`servers`), preserving unrelated entries. Claude registration uses
 `claude mcp add-json --scope user`, which writes Claude's default
 `$HOME/.claude.json`; the installer does not set `CLAUDE_CONFIG_DIR`, so a normal
-`claude` session sees the server. Only `agent-board-developer` is installed by
-this Developer package; unrelated/DevOps entries are preserved.
+`claude` session sees the server. Each role installs only its own server entry
+(`agent-board-developer` or `agent-board-devops`); the other role's entry and
+unrelated servers are preserved.
 
 Older builds set `CLAUDE_CONFIG_DIR=$HOME/.claude`, which wrote a stale
 `~/.claude/.claude.json` entry that `claude` never reads. If a machine has that
-file and `claude mcp list` is empty, remove the stale `agent-board-developer`
-entry from `~/.claude/.claude.json` (or delete that file when it holds nothing
-else) and re-run the Claude install.
+file and `claude mcp list` is empty, remove the stale `agent-board-<role>` entry
+from `~/.claude/.claude.json` (or delete that file when it holds nothing else)
+and re-run the Claude install.
 
 If `claude mcp list` is empty after an install, run the Claude harness install
 again: a missing registration is repaired instead of failing the strict check.
@@ -260,10 +263,11 @@ credential file. A protected launcher supplies it to the server; no token or
 token environment reference is stored in MCP configuration. Never put a token in
 chat, a command argument or source. Git SSH authentication remains separate.
 
-The role installer exposes the server through `agent-board-developer/*` for
-Copilot and `mcp__agent-board-developer__*` for Claude; the process itself
-registers no DevOps tools. Reload/start a new session and verify `board_whoami`
-plus a read-only board operation.
+The role installer exposes the server through `agent-board-<role>/*` for
+Copilot and `mcp__agent-board-<role>__*` for Claude, with `AGENT_BOARD_ROLE` set
+to that role; the process registers only the shared tools plus that role's tools.
+Reload/start a new session and verify `board_whoami` plus a read-only board
+operation.
 
 ## Configuration
 
@@ -274,7 +278,9 @@ plus a read-only board operation.
 | `AGENT_BOARD_ORG`            | no       | default `org` when a tool call omits it            |
 | `AGENT_BOARD_PROJECT_NUMBER` | no       | default `project_number` when a tool call omits it |
 
-A native Copilot entry has this shape (the role installer writes and verifies it):
+A native Copilot entry has this shape (the role installer writes and verifies it).
+The key and launcher are `agent-board-<role>` and `<role>-mcp` for the installed
+role:
 
 ```json
 {
@@ -284,6 +290,12 @@ A native Copilot entry has this shape (the role installer writes and verifies it
       "command": "<private-agent-ops-bin>/developer-mcp",
       "args": ["<node executable>", "<managed-private-install>/build/index.js"],
       "env": { "AGENT_BOARD_ROLE": "developer" }
+    },
+    "agent-board-devops": {
+      "type": "stdio",
+      "command": "<private-agent-ops-bin>/devops-mcp",
+      "args": ["<node executable>", "<managed-private-install>/build/index.js"],
+      "env": { "AGENT_BOARD_ROLE": "devops" }
     }
   }
 }
@@ -305,7 +317,7 @@ npm run build
 selected packages. The lockfile is committed. Tests use in-memory gateways and an
 in-memory MCP transport; they never touch a live board.
 
-Integration state: the Developer role declares this server for Copilot and
-Claude, and `dev-rules` uses these MCP tools for board, notification and PR work.
-Git commands remain local Git operations over SSH; GitHub CLI is not a board
-fallback. DevOps documentation/tool exposure is outside that Developer refactor.
+Integration state: the Developer and DevOps roles each declare this server for
+Copilot and Claude, and their skills (`dev-rules`, `devops-rules`) use these MCP
+tools for board, notification, record and PR work. Git commands remain local Git
+operations over SSH; GitHub CLI is not a board fallback.

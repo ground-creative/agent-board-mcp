@@ -12,8 +12,14 @@ import {
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+const ROLES = ["developer", "devops"];
+
+export function serverName(role) {
+  return `agent-board-${role}`;
+}
+
 function usage() {
-  return "node scripts/install.mjs --role developer --harness copilot|claude --entry <absolute build/index.js> --launcher <absolute private launcher> [--check|--uninstall] [--org <org>] [--project-number <number>]";
+  return "node scripts/install.mjs --role developer|devops --harness copilot|claude --entry <absolute build/index.js> --launcher <absolute private launcher> [--check|--uninstall] [--org <org>] [--project-number <number>]";
 }
 
 export function parseArgs(argv, env = process.env) {
@@ -46,8 +52,8 @@ export function parseArgs(argv, env = process.env) {
     else throw new Error(`unknown argument: ${arg}`);
   }
   if (options.help) return options;
-  if (options.role !== "developer")
-    throw new Error("--role developer is required");
+  if (!ROLES.includes(options.role))
+    throw new Error("--role developer|devops is required");
   if (!["copilot", "claude"].includes(options.harness))
     throw new Error("--harness copilot|claude is required");
   if (!isAbsolute(options.entry ?? ""))
@@ -67,7 +73,7 @@ export function parseArgs(argv, env = process.env) {
 
 export function serverEntry(options) {
   const env = {
-    AGENT_BOARD_ROLE: "developer",
+    AGENT_BOARD_ROLE: options.role,
   };
   if (options.org?.trim()) env.AGENT_BOARD_ORG = options.org.trim();
   if (options.projectNumber)
@@ -150,13 +156,11 @@ function claude(options, args) {
 }
 
 function claudeEntry(options) {
-  const result = claude(options, ["mcp", "get", "agent-board-developer"]);
-  if (
-    !/agent-board-developer/.test(result) ||
-    !result.includes(options.entry)
-  ) {
+  const name = serverName(options.role);
+  const result = claude(options, ["mcp", "get", name]);
+  if (!result.includes(name) || !result.includes(options.entry)) {
     throw new Error(
-      "Claude did not return the expected agent-board-developer registration",
+      `Claude did not return the expected ${name} registration`,
     );
   }
   return serverEntry(options);
@@ -185,18 +189,19 @@ function assertManagedEntry(options) {
 
 export function install(options) {
   assertManagedEntry(options);
+  const name = serverName(options.role);
   const entry = serverEntry(options);
   if (options.harness === "claude") {
     let existing = "";
     try {
-      existing = claude(options, ["mcp", "get", "agent-board-developer"]);
+      existing = claude(options, ["mcp", "get", name]);
     } catch {
       existing = "";
     }
-    if (/agent-board-developer/.test(existing)) {
+    if (existing.includes(name)) {
       if (!existing.includes(options.entry)) {
         throw new Error(
-          "agent-board-developer is already configured or locally modified; use the managed update procedure",
+          `${name} is already configured or locally modified; use the managed update procedure`,
         );
       }
       return entry;
@@ -206,7 +211,7 @@ export function install(options) {
       "add-json",
       "--scope",
       "user",
-      "agent-board-developer",
+      name,
       JSON.stringify(entry),
     ]);
     return claudeEntry(options);
@@ -214,16 +219,16 @@ export function install(options) {
   for (const { path, key } of copilotTargets(options)) {
     const config = readConfig(path);
     config[key] ??= {};
-    const existing = config[key]["agent-board-developer"];
+    const existing = config[key][name];
     if (existing !== undefined) {
       if (JSON.stringify(existing) !== JSON.stringify(entry)) {
         throw new Error(
-          `agent-board-developer is already configured or locally modified in ${path}; use the managed update procedure`,
+          `${name} is already configured or locally modified in ${path}; use the managed update procedure`,
         );
       }
       continue;
     }
-    config[key]["agent-board-developer"] = entry;
+    config[key][name] = entry;
     writeConfig(path, config);
   }
   return entry;
@@ -232,12 +237,13 @@ export function install(options) {
 export function check(options) {
   assertManagedEntry(options);
   if (options.harness === "claude") return claudeEntry(options);
+  const name = serverName(options.role);
   const entry = serverEntry(options);
   for (const { path, key } of copilotTargets(options)) {
-    const actual = readConfig(path)[key]?.["agent-board-developer"];
+    const actual = readConfig(path)[key]?.[name];
     if (JSON.stringify(actual) !== JSON.stringify(entry)) {
       throw new Error(
-        `agent-board-developer differs from its managed configuration in ${path}`,
+        `${name} differs from its managed configuration in ${path}`,
       );
     }
   }
@@ -245,42 +251,37 @@ export function check(options) {
 }
 
 export function uninstall(options) {
+  const name = serverName(options.role);
   if (options.harness === "claude") {
     let existing = "";
     try {
-      existing = claude(options, ["mcp", "get", "agent-board-developer"]);
+      existing = claude(options, ["mcp", "get", name]);
     } catch {
       existing = "";
     }
-    if (!/agent-board-developer/.test(existing)) {
+    if (!existing.includes(name)) {
       // Nothing registered: uninstall is already complete.
       return;
     }
     if (!existing.includes(options.entry)) {
       throw new Error(
-        "agent-board-developer is already configured or locally modified; use the managed update procedure",
+        `${name} is already configured or locally modified; use the managed update procedure`,
       );
     }
-    claude(options, [
-      "mcp",
-      "remove",
-      "--scope",
-      "user",
-      "agent-board-developer",
-    ]);
+    claude(options, ["mcp", "remove", "--scope", "user", name]);
     return;
   }
   const entry = serverEntry(options);
   for (const { path, key } of copilotTargets(options)) {
     const config = readConfig(path);
-    const actual = config[key]?.["agent-board-developer"];
+    const actual = config[key]?.[name];
     if (actual === undefined) continue;
     if (JSON.stringify(actual) !== JSON.stringify(entry)) {
       throw new Error(
-        `modified agent-board-developer configuration will not be removed in ${path}`,
+        `modified ${name} configuration will not be removed in ${path}`,
       );
     }
-    delete config[key]["agent-board-developer"];
+    delete config[key][name];
     writeConfig(path, config);
   }
 }
@@ -295,7 +296,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   else if (options.uninstall) uninstall(options);
   else install(options);
   console.log(
-    `ok role=developer harness=${options.harness} server=agent-board-developer`,
+    `ok role=${options.role} harness=${options.harness} server=${serverName(options.role)}`,
   );
 }
 

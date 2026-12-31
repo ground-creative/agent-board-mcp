@@ -1,6 +1,6 @@
 {
   "name": "@ground-creative/agent-board-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Role-scoped GitHub Projects board operations for Developer and DevOps agents",
   "type": "module",
   "private": true,
